@@ -1,15 +1,23 @@
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { entryAncestors, moveDestinations, projectEntries, projectEntryPaths, visibleProjectEntries, type ProjectEntry, type ProjectEntryKind } from "./projectTree";
+import { applyProjectDrop, entryAncestors, moveDestinations, projectDrop, projectEntries, projectEntryLabel, projectEntryPaths, visibleProjectEntries, type ProjectDropPosition, type ProjectEntry, type ProjectEntryKind, type ProjectEntryOrder } from "./projectTree";
 import type { ProjectAction, ProjectSummary } from "./types";
 import type { ProjectTab } from "./useWorkspace";
 
 const DRAG_TYPE = "application/x-tablune-project-item";
 const labels = { folder: "Carpeta", table: "Tabla", markdown: "Documento", script: "Script", canvas: "Lienzo" };
 type Dialog = { kind: "create" | "rename" | "move"; id: string | null; parentId: string | null };
-function readState(key: string): { expanded: string[]; selected: string | null; restored: boolean } {
-  try { const state = JSON.parse(localStorage.getItem(key) ?? "null"); if (Array.isArray(state?.expanded)) return { expanded: state.expanded.filter((id: unknown) => typeof id === "string"), selected: typeof state.selected === "string" ? state.selected : null, restored: true }; } catch { /* Use an empty explorer when storage is unavailable. */ }
-  return { expanded: [], selected: null, restored: false };
+type DropTarget = { id: string | null; position: ProjectDropPosition };
+function readState(key: string): { expanded: string[]; selected: string | null; order: ProjectEntryOrder; restored: boolean } {
+  try {
+    const state = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (Array.isArray(state?.expanded)) {
+      const order = state.order && typeof state.order === "object" && !Array.isArray(state.order)
+        ? Object.fromEntries(Object.entries(state.order).filter(([, ids]) => Array.isArray(ids)).map(([parent, ids]) => [parent, [...new Set((ids as unknown[]).filter((id): id is string => typeof id === "string"))]])) : {};
+      return { expanded: state.expanded.filter((id: unknown) => typeof id === "string"), selected: typeof state.selected === "string" ? state.selected : null, order, restored: true };
+    }
+  } catch { /* Use an empty explorer when storage is unavailable. */ }
+  return { expanded: [], selected: null, order: {}, restored: false };
 }
 function ItemIcon({ kind, open }: { kind: ProjectEntryKind; open?: boolean }) {
   return kind === "folder" ? <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d={open ? "M2 7V4.5h6l2 2h7v2M2 8.5h16l-2 7H3z" : "M2 5h6l2 2h7v9H2z"} /></svg> : <span aria-hidden="true">{kind === "canvas" ? "◇" : kind === "table" ? "▤" : kind === "markdown" ? "▧" : "⌘"}</span>;
@@ -30,28 +38,39 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
   onFunctions: () => void;
 }) {
   const key = `tablune.explorer.${project.persistentId}`;
-  const restoredState = useRef(readState(key));
+  const [restoredState] = useState(() => readState(key));
   const previousOpening = useRef<{ initialized: boolean; active?: string; editor?: string }>({ initialized: false });
-  const [expanded, setExpanded] = useState(() => new Set(readState(key).expanded));
-  const [selected, setSelected] = useState<string | null>(() => readState(key).selected);
+  const [expanded, setExpanded] = useState(() => new Set(restoredState.expanded));
+  const [selected, setSelected] = useState(restoredState.selected);
+  const [order, setOrder] = useState(restoredState.order);
   const [menu, setMenu] = useState<{ id: string | null; x: number; y: number } | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
-  const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const draggedId = useRef<string | null>(null);
   const treeRef = useRef<HTMLDivElement>(null), menuRef = useRef<HTMLDivElement>(null), fieldRef = useRef<HTMLInputElement>(null);
   const entries = useMemo(() => projectEntries(project), [project]);
   const paths = useMemo(() => projectEntryPaths(entries), [entries]);
   const path = (id: string) => paths.get(id) ?? "";
-  const visible = visibleProjectEntries(entries, expanded);
+  const visible = visibleProjectEntries(entries, expanded, order);
+  const dropEntry = entries.find(e => e.id === dropTarget?.id);
+  const dropIndex = visible.findIndex(e => e.id === dropTarget?.id);
+  let indicatorIndex = dropIndex;
+  if (dropIndex >= 0 && dropTarget?.position === "after" && dropEntry?.kind === "folder") {
+    while (indicatorIndex + 1 < visible.length && visible[indicatorIndex + 1].depth > visible[dropIndex].depth) indicatorIndex++;
+  }
+  const dropDescription = !dropTarget ? "" : dropTarget.position === "inside"
+    ? `Soltar al final de ${dropEntry ? projectEntryLabel(dropEntry) : project.name}`
+    : `Soltar ${dropTarget.position === "before" ? "antes" : "después"} de ${dropEntry ? projectEntryLabel(dropEntry) : ""}`;
   const selectedEntry = entries.find(e => e.id === selected);
   const parentId = selectedEntry?.kind === "folder" ? selectedEntry.id : selectedEntry?.parentId ?? null;
   const locked = disabled || working;
   const tabStop = visible.some(e => e.id === selected) ? selected : visible[0]?.id;
   useEffect(() => {
     const previous = previousOpening.current;
-    const restoring = !previous.initialized && restoredState.current.restored;
+    const restoring = !previous.initialized && restoredState.restored;
     const opening = editor?.kind !== "functions" && editor?.id && editor.id !== previous.editor ? editor.id : active?.id !== previous.active ? active?.id : undefined;
     previousOpening.current = { initialized: true, active: active?.id, editor: editor?.id };
     if (!opening || restoring) return;
@@ -60,8 +79,8 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
     // Opening an editor reveals its ancestors; ordinary folder selection stays independent.
   }, [active?.id, editor?.id]);
   useEffect(() => {
-    try { localStorage.setItem(key, JSON.stringify({ expanded: [...expanded], selected })); } catch { /* Preserve the in-memory state. */ }
-  }, [key, expanded, selected]);
+    try { localStorage.setItem(key, JSON.stringify({ expanded: [...expanded], selected, order })); } catch { /* Preserve the in-memory state. */ }
+  }, [key, expanded, selected, order]);
   useEffect(() => { if (dialog) fieldRef.current?.focus(); }, [dialog]);
   useEffect(() => {
     if (!menu) return;
@@ -82,14 +101,40 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
     const next = await run({ kind: "moveItem", itemId: id, folderId: destination });
     if (next) { setSelected(id); setExpanded(current => new Set([...current, ...entryAncestors(projectEntries(next), id)])); setDialog(null); }
   };
-  const drop = (event: DragEvent, destination: string | null) => {
-    event.preventDefault(); event.stopPropagation(); setDropTarget(undefined);
-    if (locked) return;
-    try { const item = JSON.parse(event.dataTransfer.getData(DRAG_TYPE)); if (item.projectId === project.projectId && entries.some(e => e.id === item.id)) void move(item.id, destination); } catch { /* Ignore external files and drags from another application. */ }
+  const rowTarget = (event: DragEvent, entry: ProjectEntry): DropTarget => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+    return { id: entry.id, position: entry.kind === "folder" && ratio >= 0.25 && ratio <= 0.75 ? "inside" : ratio < 0.5 ? "before" : "after" };
   };
-  const dragOver = (event: DragEvent, destination: string | null) => {
-    if (locked || !Array.from(event.dataTransfer.types).includes(DRAG_TYPE)) return;
-    event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move"; setDropTarget(destination);
+  const drop = async (event: DragEvent, target: DropTarget) => {
+    event.preventDefault(); event.stopPropagation(); setDropTarget(null);
+    const sourceId = draggedId.current;
+    draggedId.current = null;
+    if (locked || !sourceId) return;
+    try {
+      const item = JSON.parse(event.dataTransfer.getData(DRAG_TYPE));
+      if (item.projectId !== project.projectId || item.id !== sourceId) return;
+      const destination = projectDrop(entries, order, sourceId, target.id, target.position);
+      if (!destination) return;
+      // Only changing folders mutates the project. Reordering is a local explorer preference.
+      if (entries.find(e => e.id === sourceId)?.parentId !== destination.parentId) {
+        const next = await run({ kind: "moveItem", itemId: sourceId, folderId: destination.parentId });
+        if (!next) return;
+        setExpanded(current => new Set([...current, ...entryAncestors(projectEntries(next), sourceId)]));
+      }
+      setOrder(current => applyProjectDrop(current, sourceId, destination));
+      setSelected(sourceId);
+    } catch { /* Ignore external files and drags from another application. */ }
+  };
+  const dragOver = (event: DragEvent, target: DropTarget) => {
+    if (locked || !draggedId.current || !Array.from(event.dataTransfer.types).includes(DRAG_TYPE)) return;
+    event.preventDefault(); event.stopPropagation();
+    const valid = projectDrop(entries, order, draggedId.current, target.id, target.position);
+    event.dataTransfer.dropEffect = valid ? "move" : "none";
+    setDropTarget(valid ? target : null);
+  };
+  const dragLeave = (event: DragEvent) => {
+    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
   };
   const keyboard = (event: KeyboardEvent, entry: ProjectEntry) => {
     const index = visible.findIndex(e => e.id === entry.id);
@@ -112,7 +157,7 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
       <button disabled={locked} aria-label="Nuevo elemento" aria-haspopup="menu" onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setMenu({ id: null, x: r.left, y: r.bottom }); }}>＋</button>
       <button aria-label="Contraer todas las carpetas" onClick={() => setExpanded(new Set())}>⊟</button>
     </div></div>
-    <button className={`project-explorer-root${dropTarget === null ? " drop-target" : ""}`} aria-label={`Raíz de ${project.name}`} onClick={() => setSelected(null)} onDragOver={event => dragOver(event, null)} onDragLeave={() => setDropTarget(undefined)} onDrop={event => drop(event, null)}><ItemIcon kind="folder" open />{project.name}</button>
+    <button className={`project-explorer-root${dropTarget?.id === null ? " drop-target" : ""}`} aria-label={`Raíz de ${project.name}`} onClick={() => setSelected(null)} onDragOver={event => dragOver(event, { id: null, position: "inside" })} onDragLeave={dragLeave} onDrop={event => void drop(event, { id: null, position: "inside" })}><ItemIcon kind="folder" open />{project.name}</button>
     {dialog && <form className="explorer-dialog" aria-label={dialog.kind === "create" ? "Nueva carpeta" : dialog.kind === "rename" ? "Renombrar carpeta" : "Mover elemento"} onSubmit={async event => {
       event.preventDefault(); if (locked) return;
       if (dialog.kind === "move" && current) { await move(current.id, value || null); return; }
@@ -126,20 +171,22 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
       <div><button disabled={locked} type="submit">{working ? "Guardando…" : dialog.kind === "move" ? "Mover" : "Guardar"}</button><button disabled={working} type="button" onClick={() => setDialog(null)}>Cancelar</button></div>
     </form>}
     {error && <p className="explorer-error" role="alert">{error}</p>}
-    <div className="project-explorer-tree" ref={treeRef} role="tree" aria-label="Elementos del proyecto" onDragOver={event => { if (event.target === event.currentTarget) dragOver(event, null); }} onDrop={event => { if (event.target === event.currentTarget) drop(event, null); }}>
-      {visible.map(entry => <div className={`project-tree-row${selected === entry.id ? " selected" : ""}${dropTarget === entry.id ? " drop-target" : ""}`} key={entry.id} style={{ paddingLeft: entry.depth * 14 }}
-        onDragOver={event => { if (entry.kind === "folder") dragOver(event, entry.id); }} onDragLeave={() => setDropTarget(undefined)} onDrop={event => { if (entry.kind === "folder") drop(event, entry.id); }}
+    <div className="project-explorer-tree" ref={treeRef} role="tree" aria-label="Elementos del proyecto" onDragOver={event => { if (event.target === event.currentTarget) dragOver(event, { id: null, position: "inside" }); }} onDragLeave={dragLeave} onDrop={event => { if (event.target === event.currentTarget) void drop(event, { id: null, position: "inside" }); }}>
+      {visible.map((entry, index) => <div className={`project-tree-row${selected === entry.id ? " selected" : ""}${dropTarget?.id === entry.id && dropTarget.position === "inside" ? " drop-target" : ""}`} key={entry.id} style={{ paddingLeft: entry.depth * 14 }}
+        onDragOver={event => dragOver(event, rowTarget(event, entry))} onDragLeave={dragLeave} onDrop={event => void drop(event, rowTarget(event, entry))}
         onContextMenu={event => { event.preventDefault(); if (locked) return; setSelected(entry.id); setMenu({ id: entry.id, x: event.clientX, y: event.clientY }); }}>
         <button role="treeitem" data-entry-id={entry.id} aria-level={entry.depth + 1} aria-selected={selected === entry.id} aria-expanded={entry.kind === "folder" ? expanded.has(entry.id) : undefined}
           tabIndex={tabStop === entry.id ? 0 : -1} title={path(entry.id)} aria-label={`${labels[entry.kind]} ${entry.name}`} draggable={!locked}
-          onDragStart={event => { if (locked) { event.preventDefault(); return; } event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ projectId: project.projectId, id: entry.id })); event.dataTransfer.effectAllowed = "copyMove"; }} onDragEnd={() => setDropTarget(undefined)}
+          onDragStart={event => { if (locked) { event.preventDefault(); return; } setMenu(null); draggedId.current = entry.id; event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ projectId: project.projectId, id: entry.id })); event.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => { draggedId.current = null; setDropTarget(null); }}
           onClick={() => openEntry(entry)} onKeyDown={event => keyboard(event, entry)}>
-          <span className="project-tree-chevron" aria-hidden="true">{entry.kind === "folder" ? expanded.has(entry.id) ? "⌄" : "›" : ""}</span><ItemIcon kind={entry.kind} open={expanded.has(entry.id)} /><span className="project-tree-name">{entry.name}</span>
+          <span className="project-tree-chevron" aria-hidden="true">{entry.kind === "folder" ? expanded.has(entry.id) ? "⌄" : "›" : ""}</span><ItemIcon kind={entry.kind} open={expanded.has(entry.id)} /><span className="project-tree-name">{projectEntryLabel(entry)}</span>
         </button>
         <button className="project-tree-options" aria-label={`Opciones de ${entry.name}`} aria-haspopup="menu" disabled={locked} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setSelected(entry.id); setMenu({ id: entry.id, x: r.left, y: r.bottom }); }}>⋯</button>
+        {dropTarget && dropTarget.position !== "inside" && index === indicatorIndex && <span aria-hidden="true" className={`project-tree-insertion ${dropTarget.position}`} style={{ left: visible[dropIndex].depth * 14 }} />}
       </div>)}
       {!entries.length && <p className="explorer-empty">Crea tu primera carpeta, tabla, documento o script con ＋.</p>}
     </div>
+    <div className="explorer-drop-status" role="status" aria-live="polite">{dropDescription}</div>
     <div className="project-explorer-tools"><button disabled={disabled} onClick={onFunctions}>ƒ Funciones del proyecto</button><span>{project.calculation?.running ? "Calculando…" : project.calculation?.paused ? "Cálculo en pausa" : project.tables.some(t => (t.document.pendingCells ?? 0) > 0) ? "Cálculo pendiente" : "Resultados al día"}</span></div>
     {menu && createPortal(<div ref={menuRef} className="project-explorer-menu" role="menu" aria-label={menuEntry ? `Opciones de ${menuEntry.name}` : "Crear en el proyecto"} style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 270)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 340)) }} onKeyDown={event => {
       if (event.key === "Escape") { setMenu(null); if (selected) focusItem(selected); }

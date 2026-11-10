@@ -914,7 +914,7 @@ button { cursor: default; }
 .project-space .project-explorer-heading button { border:0; background:transparent; padding:2px 5px; font-size:18px; }
 .project-space .project-explorer-root { display:flex; align-items:center; gap:7px; flex:none; width:100%; min-width:0; overflow-wrap:anywhere; text-align:left; padding:7px; border:0; background:transparent; font-size:12px; font-weight:600; }
 .project-explorer-tree { flex:1; min-height:70px; overflow:auto; padding:5px 0 14px; }
-.project-tree-row { display:flex; align-items:center; min-width:0; border-radius:4px; margin:1px 0; }
+.project-tree-row { position:relative; display:flex; align-items:center; min-width:0; border-radius:4px; margin:1px 0; }
 .project-space .project-tree-row button { border:0; background:transparent; border-radius:3px; font-size:12px; }
 .project-tree-row [role="treeitem"] { display:flex; align-items:center; flex:1; min-width:0; gap:6px; text-align:left; padding:7px 2px; }
 .project-tree-row [role="treeitem"] > svg,.project-tree-row [role="treeitem"] > span:not(.project-tree-name) { flex:none; color:var(--text-muted); }
@@ -924,6 +924,12 @@ button { cursor: default; }
 .project-space .project-tree-row.selected [role="treeitem"] { color:var(--accent); }
 .project-space .project-tree-options { flex:none; padding:5px 3px; color:var(--text-muted); }
 .project-explorer .drop-target { box-shadow:inset 0 0 0 2px var(--accent); background:var(--accent-soft); }
+.project-tree-insertion { position:absolute; z-index:1; right:0; height:2px; background:var(--accent); pointer-events:none; }
+.project-tree-insertion.before { top:-1px; }
+.project-tree-insertion.after { bottom:-1px; }
+.project-tree-insertion::before { content:""; position:absolute; left:0; top:-2px; width:6px; height:6px; border-radius:50%; background:var(--accent); }
+.explorer-drop-status { flex:none; padding:5px 7px; color:var(--accent); font-size:11px; overflow-wrap:anywhere; }
+.explorer-drop-status:empty { display:none; }
 .project-explorer-tools { display:flex; flex:none; flex-direction:column; gap:6px; padding:10px 0; border-top:1px solid var(--border); }
 .project-space .project-explorer-tools button { background:transparent; border:0; padding:6px; text-align:left; font-size:12px; }
 .project-explorer-tools > span { color:var(--text-muted); font-size:11px; padding-left:7px; }

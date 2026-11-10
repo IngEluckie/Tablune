@@ -21,6 +21,25 @@ function mount(overrides: Partial<ComponentProps<typeof ProjectExplorer>> = {}) 
 }
 function newMenu() { fireEvent.click(screen.getByRole("button", { name: "Nuevo elemento" })); }
 function options(name: string) { fireEvent.click(screen.getByRole("button", { name: `Opciones de ${name}` })); }
+function transfer() {
+  const values = new Map<string, string>();
+  return { types: ["application/x-tablune-project-item"], setData: (type: string, value: string) => values.set(type, value), getData: (type: string) => values.get(type) ?? "", effectAllowed: "", dropEffect: "" };
+}
+function dragAt(target: Element, type: "dragover" | "drop", dataTransfer: ReturnType<typeof transfer>, clientY: number) {
+  fireEvent(target, Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer, clientY }));
+}
+function row(name: string) {
+  const element = screen.getByRole("treeitem", { name }).parentElement!;
+  vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ top: 100, bottom: 140, height: 40, left: 0, right: 260, width: 260, x: 0, y: 100, toJSON: () => ({}) });
+  return element;
+}
+function flatProject() {
+  const project = fixture();
+  project.organization = { folders: [], itemFolders: {} };
+  project.tables[0].document.displayName = "Ventas.csv";
+  return project;
+}
+const visibleIds = () => screen.getAllByRole("treeitem").map(e => e.getAttribute("data-entry-id"));
 
 it("reveals active ancestors, opens mixed item types, and retains the tree when returning from a script", () => {
   const { props, rerender } = mount();
@@ -102,6 +121,7 @@ it("moves a dragged item and ignores drags from other projects", async () => {
   await waitFor(() => expect(props.onAction).toHaveBeenCalledWith({ kind: "moveItem", itemId: "t1", folderId: "analysis" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Nuevo elemento" })).toHaveProperty("disabled", false));
   vi.mocked(props.onAction).mockClear();
+  fireEvent.dragStart(source, { dataTransfer: transfer });
   values.set(transfer.types[0], JSON.stringify({ projectId: 99, id: "t1" }));
   fireEvent.drop(target, { dataTransfer: transfer });
   expect(props.onAction).not.toHaveBeenCalled();
@@ -124,4 +144,138 @@ it("supports tree keyboard navigation and locks mutations without blocking navig
   expect(screen.getByRole("button", { name: "Nuevo elemento" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("treeitem", { name: "Tabla Table" }));
   expect(props.onOpen).toHaveBeenCalledWith({ kind: "table", id: "t1" });
+});
+it("displays abbreviated names while opening, renaming, and exporting the actual files by ID", () => {
+  const project = flatProject();
+  const { props } = mount({ project });
+  const table = screen.getByRole("treeitem", { name: "Tabla Ventas.csv" });
+  const document = screen.getByRole("treeitem", { name: "Documento Notas.md" });
+  expect(table.querySelector(".project-tree-name")?.textContent).toBe("Ventas");
+  expect(document.querySelector(".project-tree-name")?.textContent).toBe("Notas");
+  expect(table.title).toBe("Ventas.csv");
+  expect(document.title).toBe("Notas.md");
+  fireEvent.click(table);fireEvent.click(document);
+  expect(vi.mocked(props.onOpen).mock.calls).toEqual([[{ kind: "table", id: "t1" }], [{ kind: "markdown", id: "d1" }]]);
+  options("Ventas.csv");fireEvent.click(screen.getByRole("menuitem", { name: "Renombrar" }));
+  expect(props.onRename).toHaveBeenCalledWith({ kind: "table", id: "t1" });
+  options("Notas.md");fireEvent.click(screen.getByRole("menuitem", { name: "Exportar Markdown…" }));
+  expect(props.onExport).toHaveBeenCalledWith({ kind: "markdown", id: "d1" });
+  expect(project.tables[0].document.displayName).toBe("Ventas.csv");
+  expect(project.markdown![0].name).toBe("Notas.md");
+});
+it("distinguishes CSV and Markdown files with the same abbreviated name", () => {
+  const project = flatProject();
+  project.tables[0].document.displayName = "Notas.csv";
+  const { props } = mount({ project });
+  const table = screen.getByRole("treeitem", { name: "Tabla Notas.csv" });
+  const document = screen.getByRole("treeitem", { name: "Documento Notas.md" });
+  expect(table.querySelector(".project-tree-name")?.textContent).toBe("Notas");
+  expect(document.querySelector(".project-tree-name")?.textContent).toBe("Notas");
+  fireEvent.click(table);fireEvent.click(document);
+  expect(vi.mocked(props.onOpen).mock.calls).toEqual([[{ kind: "table", id: "t1" }], [{ kind: "markdown", id: "d1" }]]);
+});
+it("shows an insertion line, reorders both directions, and restores the order after reopening with a new runtime ID", () => {
+  const view = mount({ project: flatProject() });
+  const data = transfer();
+  expect(visibleIds()).toEqual(["s1", "d1", "t1"]);
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: "Tabla Ventas.csv" }), { dataTransfer: data });
+  const first = row("Script Clean.py");
+  dragAt(first, "dragover", data, 101);
+  expect(first.querySelector(".project-tree-insertion.before")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("Soltar antes de Clean.py");
+  dragAt(first, "drop", data, 101);
+  expect(visibleIds()).toEqual(["t1", "s1", "d1"]);
+  expect(view.props.onAction).not.toHaveBeenCalled();
+  const last = row("Documento Notas.md");
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: "Script Clean.py" }), { dataTransfer: data });
+  dragAt(last, "dragover", data, 139);
+  expect(last.querySelector(".project-tree-insertion.after")).toBeTruthy();
+  dragAt(last, "drop", data, 139);
+  expect(visibleIds()).toEqual(["t1", "d1", "s1"]);
+  expect(screen.getByRole("tree").querySelector(".project-tree-insertion")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("");
+  view.unmount();
+  const project = flatProject(); project.projectId = 99;
+  const reopened = mount({ project });
+  expect(visibleIds()).toEqual(["t1", "d1", "s1"]);
+  project.tables[0].document.displayName = "AAA.CSV";
+  reopened.rerender(<ProjectExplorer {...reopened.props} project={{ ...project }} />);
+  expect(visibleIds()).toEqual(["t1", "d1", "s1"]);
+  expect(screen.getByRole("treeitem", { name: "Tabla AAA.CSV" }).querySelector(".project-tree-name")?.textContent).toBe("AAA");
+  reopened.unmount();
+  mount({ project: { ...flatProject(), persistentId: "another-project" } });
+  expect(visibleIds()).toEqual(["s1", "d1", "t1"]);
+});
+it("inserts a file beside a file in another folder only after the move succeeds", async () => {
+  const project = fixture();
+  const moved = structuredClone(project);
+  moved.organization!.itemFolders.t1 = "data";
+  const view = mount({ project, onAction: vi.fn().mockResolvedValue(moved) });
+  const data = transfer();
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: "Tabla Table" }), { dataTransfer: data });
+  const target = row("Documento Notas.md");
+  dragAt(target, "dragover", data, 139);
+  dragAt(target, "drop", data, 139);
+  await waitFor(() => expect(view.props.onAction).toHaveBeenCalledWith({ kind: "moveItem", itemId: "t1", folderId: "data" }));
+  await waitFor(() => expect(JSON.parse(localStorage.getItem("tablune.explorer.p-1")!).order.data).toEqual(["source", "d1", "t1"]));
+  view.rerender(<ProjectExplorer {...view.props} project={moved} />);
+  expect(visibleIds()).toEqual(["analysis", "data", "source", "d1", "t1"]);
+  expect(screen.getByRole("treeitem", { name: "Tabla Table" }).title).toBe("Datos / Table");
+});
+it("appends a root sibling at the end when dropped in the empty tree space", () => {
+  const { props } = mount({ project: flatProject() });
+  const data = transfer();
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: "Script Clean.py" }), { dataTransfer: data });
+  const tree = screen.getByRole("tree");
+  fireEvent.dragOver(tree, { dataTransfer: data });
+  expect(screen.getByRole("button", { name: "Raíz de GenesysMI" }).classList.contains("drop-target")).toBe(true);
+  expect(screen.getByRole("status").textContent).toBe("Soltar al final de GenesysMI");
+  fireEvent.drop(tree, { dataTransfer: data });
+  expect(visibleIds()).toEqual(["d1", "t1", "s1"]);
+  expect(props.onAction).not.toHaveBeenCalled();
+});
+it("keeps order and selection unchanged when a folder move fails", async () => {
+  const view = mount({ onAction: vi.fn().mockRejectedValue(new Error("No se pudo mover")) });
+  const before = localStorage.getItem("tablune.explorer.p-1");
+  const data = transfer();
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: "Tabla Table" }), { dataTransfer: data });
+  const target = row("Carpeta Análisis");
+  dragAt(target, "dragover", data, 120);
+  expect(target.classList.contains("drop-target")).toBe(true);
+  dragAt(target, "drop", data, 120);
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Error: No se pudo mover");
+  expect(localStorage.getItem("tablune.explorer.p-1")).toBe(before);
+  expect(screen.getByRole("treeitem", { name: "Tabla Table" }).getAttribute("aria-selected")).toBe("true");
+  expect(view.props.onAction).toHaveBeenCalledTimes(1);
+});
+it("places an after-folder indicator beneath its expanded subtree and clears it on cancellation", () => {
+  mount();
+  fireEvent.click(screen.getByRole("treeitem", { name: "Carpeta Análisis" }));
+  const data = transfer();
+  const source = screen.getByRole("treeitem", { name: "Script Clean.py" });
+  fireEvent.dragStart(source, { dataTransfer: data });
+  const target = row("Carpeta Datos");
+  dragAt(target, "dragover", data, 139);
+  const indicator = screen.getByRole("tree").querySelector(".project-tree-insertion.after")!;
+  expect(indicator.parentElement).toBe(screen.getByRole("treeitem", { name: "Documento Notas.md" }).parentElement);
+  expect((indicator as HTMLElement).style.left).toBe("0px");
+  fireEvent.dragEnd(source, { dataTransfer: data });
+  expect(screen.getByRole("tree").querySelector(".project-tree-insertion")).toBeNull();
+  expect(JSON.parse(localStorage.getItem("tablune.explorer.p-1")!).order).toEqual({});
+});
+it("rejects folder cycles, external drops, and disabled drags without changing the order", () => {
+  const view = mount();
+  const data = transfer();
+  const source = screen.getByRole("treeitem", { name: "Carpeta Datos" });
+  fireEvent.dragStart(source, { dataTransfer: data });
+  const child = row("Carpeta Origen");
+  dragAt(child, "dragover", data, 120);
+  expect(data.dropEffect).toBe("none");
+  dragAt(child, "drop", data, 120);
+  expect(view.props.onAction).not.toHaveBeenCalled();
+  dragAt(row("Carpeta Análisis"), "drop", transfer(), 120);
+  view.rerender(<ProjectExplorer {...view.props} disabled />);
+  expect(fireEvent.dragStart(source, { dataTransfer: data })).toBe(false);
+  expect(source.draggable).toBe(false);
+  expect(JSON.parse(localStorage.getItem("tablune.explorer.p-1")!).order).toEqual({});
 });

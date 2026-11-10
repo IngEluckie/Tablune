@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { entryAncestors, moveDestinations, projectEntries, projectItemPath, visibleProjectEntries, type ProjectEntry } from "./projectTree";
+import { applyProjectDrop, entryAncestors, moveDestinations, projectDrop, projectEntries, projectEntryLabel, projectItemPath, visibleProjectEntries, type ProjectEntry } from "./projectTree";
 import type { ProjectSummary } from "./types";
 
 const entries: ProjectEntry[] = [
@@ -26,4 +26,35 @@ it("supports old projects with no organization and follows new paths without cha
   project.organization = { folders: [{ id: "a", name: "Procesos", parentId: null }], itemFolders: { s: "a" } };
   expect(projectItemPath(project, "s")).toBe("Procesos / Clean.py");
   expect(projectEntries(project).find(e => e.id === "s")?.kind).toBe("script");
+});
+it("hides only the matching final CSV and Markdown suffix without mutating entry identity", () => {
+  const cases = [
+    ["table", "Ventas.CSV", "Ventas"], ["markdown", "Notas.v2.md", "Notas.v2"],
+    ["markdown", "Notas.MD", "Notas"], ["table", "Ventas.csv.backup", "Ventas.csv.backup"],
+    ["markdown", "Notas.markdown", "Notas.markdown"], ["script", "Clean.md", "Clean.md"],
+    ["folder", "Datos.csv", "Datos.csv"], ["table", "Table", "Table"], ["markdown", ".md", ".md"],
+  ] as const;
+  for (const [kind, name, label] of cases) {
+    const entry = { id: "stable", kind, name, parentId: null };
+    expect(projectEntryLabel(entry)).toBe(label);
+    expect(entry).toEqual({ id: "stable", kind, name, parentId: null });
+  }
+});
+it("orders siblings by stable ID, preserves nested trees, and appends new items after a custom order", () => {
+  const order = { a: ["d", "b", "s"], "": ["a", "c"] };
+  const renamed = entries.map(e => e.id === "d" ? { ...e, name: "ZZZ.md" } : e);
+  const added: ProjectEntry = { id: "new", name: "AAA.csv", kind: "table", parentId: "a" };
+  expect(visibleProjectEntries([...renamed, added], new Set(["a", "b"]), order).map(e => e.id)).toEqual(["a", "d", "b", "t", "s", "new", "c"]);
+  expect(visibleProjectEntries(entries.filter(e => e.id !== "d"), new Set(["a"]), order).map(e => e.id)).toEqual(["a", "b", "s", "c"]);
+});
+it("resolves before, after, folder, and root drops while rejecting cycles and no-ops", () => {
+  expect(projectDrop(entries, {}, "s", "d", "after")).toEqual({ parentId: "a", itemIds: ["b", "d", "s"] });
+  const before = projectDrop(entries, {}, "t", "d", "before")!;
+  expect(before).toEqual({ parentId: "a", itemIds: ["b", "s", "t", "d"] });
+  expect(applyProjectDrop({ b: ["t"], "": ["c", "a"] }, "t", before)).toEqual({ b: [], "": ["c", "a"], a: ["b", "s", "t", "d"] });
+  expect(projectDrop(entries, {}, "t", "c", "inside")).toEqual({ parentId: "c", itemIds: ["t"] });
+  expect(projectDrop(entries, {}, "t", null, "inside")).toEqual({ parentId: null, itemIds: ["c", "a", "t"] });
+  for (const [item, target, position] of [["a", "b", "inside"], ["a", "t", "before"], ["d", "d", "after"], ["t", "t", "before"], ["d", "s", "after"], ["missing", "d", "before"], ["t", "missing", "inside"], ["t", "d", "inside"]] as const) {
+    expect(projectDrop(entries, {}, item, target, position)).toBeNull();
+  }
 });

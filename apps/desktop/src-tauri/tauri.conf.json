@@ -14,6 +14,7 @@
       {
         "label": "main",
         "title": "Tablune Sheets",
+        "dragDropEnabled": false,
         "width": 1380,
         "height": 900,
         "minWidth": 900,
