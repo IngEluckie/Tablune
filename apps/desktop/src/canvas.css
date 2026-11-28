@@ -57,7 +57,7 @@
 
 .canvas-presentation-stage[data-tool="pan"] { cursor: grab; }
 .canvas-presentation-stage[data-tool="panning"] { cursor: grabbing; }
-.canvas-presentation-stage[data-tool="laser"] { cursor: none; }
+.canvas-presentation-stage[data-tool="laser"] { cursor: url("./laser-cursor.png") 10 10, crosshair; }
 
 .canvas-presentation-scene,
 .canvas-presentation-laser {
@@ -68,27 +68,19 @@
   pointer-events: none;
 }
 
-.canvas-presentation-laser circle {
-  fill: #e52438;
-  stroke: #fff;
-  stroke-width: 1;
-  filter: drop-shadow(0 0 2px #86112e);
-}
+.canvas-presentation-laser { transform: translateZ(0); }
 
-.canvas-presentation-laser line {
-  stroke: #e52438;
-  stroke-width: 4;
-  stroke-linecap: round;
-  animation: canvas-laser-fade 1.5s linear both;
-}
-
-@keyframes canvas-laser-fade {
-  from { opacity: .85; }
-  to { opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .canvas-presentation-laser line { animation-timing-function: step-end; }
+.canvas-presentation-touch-dot {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: #e52438;
+  box-shadow: 0 0 2px #86112e;
+  pointer-events: none;
 }
 
 .canvas-presentation-empty {

@@ -45,6 +45,30 @@ it.each([
     observe() {}
     disconnect() {}
   });
+  const measure = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("canvas-presentation-stage") ? new DOMRect(0, 0, 800, 500) : measure.call(this);
+  });
+  const context = { setTransform: vi.fn(), clearRect: vi.fn(), stroke: vi.fn(), globalAlpha: 1 };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  class TestPath {
+    moveTo = vi.fn();
+    lineTo = vi.fn();
+  }
+  vi.stubGlobal("Path2D", TestPath);
+  let nextFrame = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+  function drawAt(time: number) {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const draw of pending) draw(time);
+  }
   try {
     const path = `/tmp/${filename}`;
     const node = { ...newNode("rounded", { x: -200, y: 100 }), text: "Objetivo" };
@@ -66,7 +90,6 @@ it.each([
     const scene = within(modal).getByRole("img", { name: "Mapa" });
     const stage = scene.parentElement!;
     const fitted = scene.getAttribute("viewBox");
-    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 800, height: 500 } as DOMRect);
     expect(within(modal).getByText("Objetivo")).toBeTruthy();
     expect(within(modal).queryByRole("button", { name: "Objetivo" })).toBeNull();
     await waitFor(() => expect(nativeWindow.isFullscreen).toHaveBeenCalled());
@@ -74,30 +97,74 @@ it.each([
 
     fireEvent.click(within(modal).getByRole("button", { name: "Acercar" }));
     expect(scene.getAttribute("viewBox")).not.toEqual(fitted);
-    fireEvent.click(within(modal).getByRole("button", { name: "Ver todo" }));
+    const fit = within(modal).getByRole("button", { name: "Ver todo" });
+    fireEvent.click(fit);
     expect(scene.getAttribute("viewBox")).toEqual(fitted);
 
     const laser = within(modal).getByRole("button", { name: "Láser" });
     fireEvent.keyDown(stage, { key: "l" });
     expect(laser.getAttribute("aria-pressed")).toBe("true");
+
+    const frame = () => scene.getAttribute("viewBox")!.split(" ").map(Number);
+    const fittedFrame = frame();
+    fireEvent.wheel(stage, { deltaX: 35, deltaY: 50, cancelable: true });
+    expect(frame()[0]).toBeGreaterThan(fittedFrame[0]);
+    expect(frame()[1]).toBeGreaterThan(fittedFrame[1]);
+    fireEvent.click(fit);
+
+    const focus = { x: 250, y: 180 };
+    const worldAtFocus = () => {
+      const [x, y, width, height] = frame();
+      return [x + focus.x / 800 * width, y + focus.y / 500 * height];
+    };
+    const world = worldAtFocus();
+    fireEvent.wheel(stage, { ctrlKey: true, deltaY: -120, clientX: focus.x, clientY: focus.y });
+    expect(frame()[2]).toBeLessThan(fittedFrame[2]);
+    expect(worldAtFocus()[0]).toBeCloseTo(world[0]);
+    expect(worldAtFocus()[1]).toBeCloseTo(world[1]);
+    fireEvent.wheel(stage, { ctrlKey: true, deltaY: 200, clientX: focus.x, clientY: focus.y });
+    expect(frame()[2]).toBeGreaterThan(fittedFrame[2]);
+    fireEvent.click(fit);
+
+    const pinch = (type: string, scale: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperties(event, { scale: { value: scale }, clientX: { value: focus.x }, clientY: { value: focus.y } });
+      fireEvent(stage, event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    pinch("gesturestart", 1);
+    pinch("gesturechange", .8);
+    expect(frame()[2]).toBeCloseTo(fittedFrame[2] / .8);
+    fireEvent.wheel(stage, { ctrlKey: true, deltaY: -200 });
+    expect(frame()[2]).toBeCloseTo(fittedFrame[2] / .8);
+    pinch("gesturechange", 1.5);
+    expect(frame()[2]).toBeCloseTo(fittedFrame[2] / 1.5);
+    pinch("gestureend", 1.5);
+    fireEvent.click(fit);
+
     const pointer = (type: string, x: number, y: number) => {
       const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
       Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" } });
       fireEvent(stage, event);
     };
     pointer("pointermove", 20, 30);
-    const overlay = modal.querySelector(".canvas-presentation-laser")!;
-    expect(overlay.querySelector("circle")?.getAttribute("visibility")).toBe("visible");
-    expect(overlay.querySelector("line")).toBeNull();
+    expect(frames.size).toBe(0);
     pointer("pointerdown", 20, 30);
+    pointer("pointermove", 50, 31);
     pointer("pointermove", 70, 32);
-    const segment = overlay.querySelector("line")!;
-    expect(segment.getAttribute("x2")).toBe("70");
+    expect(frames.size).toBe(1);
+    expect(context.stroke).not.toHaveBeenCalled();
     pointer("pointerup", 70, 32);
     pointer("pointermove", 90, 55);
-    expect(overlay.querySelectorAll("line")).toHaveLength(1);
-    fireEvent.animationEnd(segment);
-    expect(overlay.querySelector("line")).toBeNull();
+    drawAt(10);
+    expect(context.stroke).toHaveBeenCalledTimes(1);
+    const stroke = context.stroke.mock.calls[0][0] as TestPath;
+    expect(stroke.lineTo.mock.calls).toEqual([[50, 31], [70, 32]]);
+    drawAt(760);
+    expect(context.globalAlpha).toBeCloseTo(.425);
+    drawAt(1510);
+    expect(context.stroke).toHaveBeenCalledTimes(2);
+    expect(frames.size).toBe(0);
 
     fireEvent.keyDown(stage, { key: "s", ctrlKey: true });
     fireEvent.keyDown(stage, { key: "Escape" });
@@ -112,6 +179,8 @@ it.each([
     else await waitFor(() => expect(nativeWindow.setSimpleFullscreen.mock.calls).toEqual([[true], [false]]));
   } finally {
     releaseNativeEntry();
+    bounds.mockRestore();
+    getContext.mockRestore();
     vi.unstubAllGlobals();
     Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
     Reflect.deleteProperty(HTMLDialogElement.prototype, "close");

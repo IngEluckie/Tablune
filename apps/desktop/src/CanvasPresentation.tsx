@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { bounds, type CanvasContent, type Point } from "./canvasModel";
+import { createCanvasLaser } from "./canvasLaser";
 import { EdgeDrawing, NodeDrawing, type Target } from "./CanvasScene";
 
 interface Props {
@@ -21,7 +22,7 @@ interface Gesture {
 }
 
 const initialCamera: Camera = { x: 0, y: 0, zoom: 1 };
-const svgNamespace = "http://www.w3.org/2000/svg";
+const minimumZoom = .25;
 
 // A dialog can be closed or reopened while IPC for its fullscreen change is in flight.
 let fullscreenTransition = Promise.resolve();
@@ -52,8 +53,10 @@ function usePresentationFullscreen(onError: Props["onError"]) {
 export default function CanvasPresentation({ name, content, images, targets, onExit, onError }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const dot = useRef<SVGCircleElement>(null);
-  const trail = useRef<SVGGElement>(null);
+  const trail = useRef<HTMLCanvasElement>(null);
+  const touchDot = useRef<HTMLSpanElement>(null);
+  const laserRenderer = useRef<ReturnType<typeof createCanvasLaser>>(null);
+  const stageRect = useRef<DOMRect | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [camera, setCamera] = useState(initialCamera);
@@ -64,13 +67,15 @@ export default function CanvasPresentation({ name, content, images, targets, onE
   useLayoutEffect(() => {
     const modal = dialog.current!;
     const viewport = stage.current!;
-    const marks = trail.current!;
     modal.showModal();
     viewport.focus({ preventScroll: true });
     const measure = () => {
-      const { width, height } = viewport.getBoundingClientRect();
-      setSize({ width, height });
-      marks.replaceChildren();
+      const next = viewport.getBoundingClientRect();
+      const previous = stageRect.current;
+      stageRect.current = next;
+      if (previous?.width === next.width && previous.height === next.height) return;
+      setSize({ width: next.width, height: next.height });
+      laserRenderer.current?.resize(next.width, next.height);
       if (gesture.current?.mode === "laser") gesture.current.point = null;
     };
     measure();
@@ -78,6 +83,7 @@ export default function CanvasPresentation({ name, content, images, targets, onE
     observer.observe(viewport);
     return () => {
       observer.disconnect();
+      laserRenderer.current?.clear();
       modal.close();
     };
   }, []);
@@ -99,14 +105,65 @@ export default function CanvasPresentation({ name, content, images, targets, onE
     {content.nodes.map(node => <NodeDrawing key={node.id} node={node} images={images} targets={targets} />)}
   </>, [content, images, markerPrefix, targets]);
 
+  const input = useRef({ pan, zoom });
+  input.current = { pan, zoom };
+  useEffect(() => {
+    const viewport = stage.current!;
+    let pinchScale: number | null = null;
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (pinchScale !== null) return;
+      const lineMode = event.deltaMode === WheelEvent.DOM_DELTA_LINE;
+      const pageMode = event.deltaMode === WheelEvent.DOM_DELTA_PAGE;
+      const dx = event.deltaX * (pageMode ? viewport.clientWidth : lineMode ? 16 : 1);
+      const dy = event.deltaY * (pageMode ? viewport.clientHeight : lineMode ? 16 : 1);
+      if (event.ctrlKey || event.metaKey) {
+        input.current.zoom(Math.exp(-Math.max(-300, Math.min(300, dy)) * .002), event);
+      } else if (dx || dy) {
+        input.current.pan(dx, dy);
+      }
+    };
+    const startPinch = (event: Event) => {
+      event.preventDefault();
+      pinchScale = 1;
+    };
+    const changePinch = (event: Event & { scale?: number; clientX?: number; clientY?: number }) => {
+      if (pinchScale === null) return;
+      event.preventDefault();
+      const next = event.scale ?? 0;
+      if (!Number.isFinite(next) || next <= 0) return;
+      input.current.zoom(next / pinchScale, event);
+      pinchScale = next;
+    };
+    const endPinch = (event: Event) => {
+      if (pinchScale !== null) event.preventDefault();
+      pinchScale = null;
+    };
+    // WebKit emits GestureEvents, while Chromium delivers Ctrl+wheel for a trackpad pinch.
+    viewport.addEventListener("wheel", wheel, { passive: false });
+    viewport.addEventListener("gesturestart", startPinch, { passive: false });
+    viewport.addEventListener("gesturechange", changePinch, { passive: false });
+    viewport.addEventListener("gestureend", endPinch, { passive: false });
+    return () => {
+      viewport.removeEventListener("wheel", wheel);
+      viewport.removeEventListener("gesturestart", startPinch);
+      viewport.removeEventListener("gesturechange", changePinch);
+      viewport.removeEventListener("gestureend", endPinch);
+    };
+  }, []);
+
   function constrain(view: Camera): Camera {
     const viewScale = fitScale * view.zoom;
-    const maxX = Math.max(0, (box.width - width / viewScale) / 2);
-    const maxY = Math.max(0, (box.height - height / viewScale) / 2);
+    const visibleWidth = width / viewScale;
+    const visibleHeight = height / viewScale;
+    // Allow room to move the map at its fitted size while keeping it within reach.
+    const maxX = Math.max(0, (box.width - visibleWidth) / 2) + visibleWidth * .3;
+    const maxY = Math.max(0, (box.height - visibleHeight) / 2) + visibleHeight * .3;
     return { zoom: view.zoom, x: Math.max(-maxX, Math.min(maxX, view.x)), y: Math.max(-maxY, Math.min(maxY, view.y)) };
   }
 
   function pan(dx: number, dy: number) {
+    clearTrail();
     setCamera(view => {
       const from = constrain(view);
       const viewScale = fitScale * view.zoom;
@@ -115,13 +172,24 @@ export default function CanvasPresentation({ name, content, images, targets, onE
   }
 
   function clearTrail() {
-    trail.current?.replaceChildren();
+    laserRenderer.current?.clear();
     if (gesture.current?.mode === "laser") gesture.current.point = null;
   }
 
-  function zoom(factor: number) {
+  function zoom(factor: number, anchor?: { clientX?: number; clientY?: number }) {
     clearTrail();
-    setCamera(view => constrain({ ...constrain(view), zoom: Math.min(maxZoom, Math.max(1, view.zoom * factor)) }));
+    const rect = stageRect.current;
+    const x = anchor?.clientX;
+    const y = anchor?.clientY;
+    const dx = rect && x !== undefined && Number.isFinite(x) ? x - rect.left - width / 2 : 0;
+    const dy = rect && y !== undefined && Number.isFinite(y) ? y - rect.top - height / 2 : 0;
+    setCamera(view => {
+      const from = constrain(view);
+      const zoom = Math.min(maxZoom, Math.max(minimumZoom, view.zoom * factor));
+      if (zoom === view.zoom) return view;
+      const offset = (1 / view.zoom - 1 / zoom) / fitScale;
+      return constrain({ zoom, x: from.x + dx * offset, y: from.y + dy * offset });
+    });
   }
 
   function fit() {
@@ -130,7 +198,7 @@ export default function CanvasPresentation({ name, content, images, targets, onE
   }
 
   function hideDot() {
-    dot.current?.setAttribute("visibility", "hidden");
+    if (touchDot.current) touchDot.current.hidden = true;
   }
 
   function finishGesture(id: number) {
@@ -145,48 +213,55 @@ export default function CanvasPresentation({ name, content, images, targets, onE
     if (gesture.current) finishGesture(gesture.current.id);
     hideDot();
     clearTrail();
-    setLaser(active => !active);
+    if (!laser && !laserRenderer.current && trail.current) {
+      laserRenderer.current = createCanvasLaser(trail.current);
+      const rect = stageRect.current;
+      if (rect) laserRenderer.current?.resize(rect.width, rect.height);
+    }
+    setLaser(!laser);
   }
 
   function movePointer(event: PointerEvent<HTMLDivElement>) {
     const current = gesture.current;
-    if (current && current.id !== event.pointerId) return;
-    if (current?.mode === "pan" && current.point) {
-      pan(current.point.x - event.clientX, current.point.y - event.clientY);
+    if (!current || current.id !== event.pointerId) return;
+    if (current.mode === "pan") {
+      if (current.point) pan(current.point.x - event.clientX, current.point.y - event.clientY);
       current.point = { x: event.clientX, y: event.clientY };
       return;
     }
-    if (!laser || (event.pointerType === "touch" && !current)) return;
-    const rect = event.currentTarget.getBoundingClientRect();
+    const samples = event.nativeEvent.getCoalescedEvents?.();
+    if (samples?.length) {
+      for (const sample of samples) drawLaser(current, sample);
+    } else {
+      drawLaser(current, event);
+    }
+  }
+
+  function drawLaser(current: Gesture, event: { clientX: number; clientY: number; pointerType: string }) {
+    const rect = stageRect.current;
+    if (!rect) return;
     const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     if (point.x < 0 || point.y < 0 || point.x >= rect.width || point.y >= rect.height) {
       hideDot();
-      if (current) current.point = null;
+      current.point = null;
       return;
     }
-    dot.current?.setAttribute("cx", String(point.x));
-    dot.current?.setAttribute("cy", String(point.y));
-    dot.current?.setAttribute("visibility", "visible");
-    if (!current) return;
-    const previous = current.point;
+    if (event.pointerType === "touch" && touchDot.current) {
+      touchDot.current.style.transform = `translate(${point.x}px, ${point.y}px)`;
+      touchDot.current.hidden = false;
+    }
+    if (current.point) laserRenderer.current?.line(current.point, point);
     current.point = point;
-    if (!previous || (previous.x === point.x && previous.y === point.y)) return;
-    const line = document.createElementNS(svgNamespace, "line");
-    line.setAttribute("x1", String(previous.x));
-    line.setAttribute("y1", String(previous.y));
-    line.setAttribute("x2", String(point.x));
-    line.setAttribute("y2", String(point.y));
-    line.addEventListener("animationend", () => line.remove(), { once: true });
-    trail.current?.append(line);
   }
 
   function startGesture(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || gesture.current || (!laser && camera.zoom === 1)) return;
+    if (event.button !== 0 || gesture.current) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    gesture.current = laser ? { id: event.pointerId, mode: "laser", point: null }
+    const current: Gesture = laser ? { id: event.pointerId, mode: "laser", point: null }
       : { id: event.pointerId, mode: "pan", point: { x: event.clientX, y: event.clientY } };
-    if (laser) movePointer(event);
+    gesture.current = current;
+    if (laser) drawLaser(current, event);
     else setPanning(true);
   }
 
@@ -207,10 +282,10 @@ export default function CanvasPresentation({ name, content, images, targets, onE
       case "=": zoom(1.25); break;
       case "-": zoom(1 / 1.25); break;
       case "0": fit(); break;
-      case "ArrowLeft": clearTrail(); pan(-64, 0); break;
-      case "ArrowRight": clearTrail(); pan(64, 0); break;
-      case "ArrowUp": clearTrail(); pan(0, -64); break;
-      case "ArrowDown": clearTrail(); pan(0, 64); break;
+      case "ArrowLeft": pan(-64, 0); break;
+      case "ArrowRight": pan(64, 0); break;
+      case "ArrowUp": pan(0, -64); break;
+      case "ArrowDown": pan(0, 64); break;
       default: return;
     }
     event.preventDefault();
@@ -226,10 +301,9 @@ export default function CanvasPresentation({ name, content, images, targets, onE
     <div
       ref={stage}
       className="canvas-presentation-stage"
-      data-tool={laser ? "laser" : panning ? "panning" : camera.zoom > 1 ? "pan" : undefined}
+      data-tool={laser ? "laser" : panning ? "panning" : "pan"}
       tabIndex={-1}
       onPointerDown={startGesture}
-      onPointerEnter={movePointer}
       onPointerMove={movePointer}
       onPointerLeave={event => {
         if (gesture.current && gesture.current.id !== event.pointerId) return;
@@ -244,14 +318,12 @@ export default function CanvasPresentation({ name, content, images, targets, onE
         {scene}
       </svg>
       {content.nodes.length === 0 && <p className="canvas-presentation-empty">Lienzo vacío</p>}
-      <svg className="canvas-presentation-laser" aria-hidden="true">
-        <g ref={trail} />
-        <circle ref={dot} r="4" visibility="hidden" />
-      </svg>
+      <canvas ref={trail} className="canvas-presentation-laser" aria-hidden="true" />
+      <span ref={touchDot} className="canvas-presentation-touch-dot" aria-hidden="true" hidden />
     </div>
     <footer className="canvas-presentation-controls" role="group" aria-label="Controles de presentación">
       <div className="canvas-presentation-zoom" role="group" aria-label="Zoom">
-        <button type="button" aria-label="Alejar" aria-disabled={camera.zoom === 1} onClick={() => zoom(1 / 1.25)}>−</button>
+        <button type="button" aria-label="Alejar" aria-disabled={camera.zoom === minimumZoom} onClick={() => zoom(1 / 1.25)}>−</button>
         <output aria-label="Zoom respecto al encuadre inicial">{Math.round(camera.zoom * 100)}%</output>
         <button type="button" aria-label="Acercar" aria-disabled={camera.zoom === maxZoom} onClick={() => zoom(1.25)}>+</button>
       </div>
