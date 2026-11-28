@@ -10,18 +10,6 @@
   min-height: 0;
 }
 
-.notebook-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: .45rem;
-  padding: .7rem 1rem;
-  background: Canvas;
-  border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
-}
-
 .notebook-status {
   margin: .6rem auto;
   width: min(100% - 2rem, 60rem);
@@ -65,7 +53,6 @@
 
 .notebook-cell > .python-macro-editor .cm-editor { min-height: 2.55rem; }
 .notebook-cell > .python-macro-editor .cm-content { min-height: 0; }
-.notebook-markdown-toggle { margin: .55rem .65rem 0; }
 .notebook-markdown { padding: 0 .85rem .35rem; overflow-wrap: anywhere; }
 .notebook-markdown-link { text-decoration: underline; }
 .notebook-outputs:not(:empty) { border-top: 1px solid color-mix(in srgb, CanvasText 14%, transparent); padding: .45rem .75rem; }

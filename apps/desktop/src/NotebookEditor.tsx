@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import PythonMacroEditor from "./PythonMacroEditor";
 import * as ipc from "./ipc";
 import { newNotebookCell, sourceText, staticImage } from "./notebookModel";
@@ -14,6 +14,7 @@ interface Props {
   active: boolean;
   disabled: boolean;
   draft?: NotebookContent;
+  onFileToolsChange: (tools: ReactNode) => void;
   onChange: (value: NotebookContent) => void;
   onFlush: () => Promise<void>;
 }
@@ -55,19 +56,21 @@ function markdownPreview(node: MarkdownNode, index: number, attachments?: Record
   }
 }
 
-function MarkdownCell({ cell, disabled, onChange, label }: {
+function MarkdownCell({ cell, disabled, onChange, label, renderHeader }: {
   cell: NotebookCell; disabled: boolean; label: string; onChange: (value: string) => void;
+  renderHeader: (toggle?: ReactNode) => ReactNode;
 }) {
   const source = sourceText(cell.source);
   const [editing, setEditing] = useState(!source);
-  const preview = useMemo(() => editing ? null : fromMarkdown(source), [editing, source]);
-  if (cell.cell_type === "raw") {
-    return <textarea aria-label={label} value={source} disabled={disabled} onChange={e => onChange(e.target.value)} />;
-  }
-  return <>
-    <button type="button" className="notebook-markdown-toggle" onClick={() => setEditing(value => !value)}>
+  const markdown = cell.cell_type === "markdown";
+  const preview = useMemo(() => markdown && !editing ? fromMarkdown(source) : null, [editing, markdown, source]);
+  const toggle = markdown ? (
+    <button type="button" onClick={() => setEditing(value => !value)}>
       {editing ? "Vista previa" : "Editar Markdown"}
     </button>
+  ) : undefined;
+  return <>
+    {renderHeader(toggle)}
     {preview ? <div className="notebook-markdown">{markdownPreview(preview, 0, cell.attachments)}</div>
       : <textarea aria-label={label} value={source} disabled={disabled} onChange={e => onChange(e.target.value)} />}
   </>;
@@ -93,7 +96,7 @@ function NotebookOutputs({ outputs }: { outputs: NotebookOutput[] }) {
   </div>;
 }
 
-export default function NotebookEditor({ projectId, notebook, active, disabled, draft, onChange, onFlush }: Props) {
+export default function NotebookEditor({ projectId, notebook, active, disabled, draft, onFileToolsChange, onChange, onFlush }: Props) {
   const id = notebook.id;
   const [content, setContent] = useState<NotebookContent | null>(draft ?? null);
   const contentRef = useRef(content);
@@ -218,19 +221,43 @@ export default function NotebookEditor({ projectId, notebook, active, disabled, 
     update({ ...current, cells });
   }
 
+  function addCell(type: "code" | "markdown") {
+    const current = contentRef.current;
+    if (current) update({ ...current, cells: [...current.cells, newNotebookCell(type)] });
+  }
+
+  function executeAll() {
+    const ids = contentRef.current?.cells.filter(cell => cell.cell_type === "code").map(cell => cell.id) ?? [];
+    void execute(ids);
+  }
+
   const language = content?.metadata.language_info?.name ?? content?.metadata.kernelspec?.language;
   const python = typeof language !== "string" || language.toLowerCase() === "python";
   const locked = disabled || activeCell !== null || changingKernel;
-  const codeCells = content?.cells.filter(cell => cell.cell_type === "code") ?? [];
+  const hasContent = content !== null;
+  const hasCode = content?.cells.some(cell => cell.cell_type === "code") ?? false;
+  const canInterrupt = activeCell !== null && !stopAfterCell.current;
+  const actions = useRef({ addCell, executeAll, interrupt, changeKernel });
+  actions.current = { addCell, executeAll, interrupt, changeKernel };
+
+  // Publish only visible control state to the ribbon. Clicks use the latest notebook actions.
+  useLayoutEffect(() => {
+    if (!active) return;
+    onFileToolsChange(
+      <div className="ribbon-group notebook-file-tools" role="group" aria-label="Acciones del cuaderno">
+        <span className="ribbon-divider" aria-hidden="true" />
+        <button type="button" disabled={locked || !hasContent} onClick={() => actions.current.addCell("code")}>+ Python</button>
+        <button type="button" disabled={locked || !hasContent} onClick={() => actions.current.addCell("markdown")}>+ Markdown</button>
+        <button type="button" disabled={locked || !python || !hasCode} onClick={() => actions.current.executeAll()}>Ejecutar todo</button>
+        <button type="button" disabled={!canInterrupt} onClick={() => void actions.current.interrupt()}>Interrumpir</button>
+        <button type="button" disabled={locked || !python} onClick={() => void actions.current.changeKernel(false)}>Reiniciar kernel</button>
+        <button type="button" aria-label="Elegir entorno Python" disabled={locked || !python} title={interpreter ?? "Python configurado en Tablune"} onClick={() => void actions.current.changeKernel(true)}>Entorno Python…</button>
+      </div>,
+    );
+    return () => onFileToolsChange(null);
+  }, [active, canInterrupt, hasCode, hasContent, interpreter, locked, onFileToolsChange, python]);
+
   return <section className="notebook-editor" hidden={!active} aria-label={notebook.name}>
-    <header className="notebook-toolbar">
-      <button type="button" disabled={locked || !content} onClick={() => content && update({ ...content, cells: [...content.cells, newNotebookCell("code")] })}>+ Python</button>
-      <button type="button" disabled={locked || !content} onClick={() => content && update({ ...content, cells: [...content.cells, newNotebookCell("markdown")] })}>+ Markdown</button>
-      <button type="button" disabled={locked || !python || !codeCells.length} onClick={() => void execute(codeCells.map(cell => cell.id))}>Ejecutar todo</button>
-      <button type="button" disabled={activeCell === null || stopAfterCell.current} onClick={() => void interrupt()}>Interrumpir</button>
-      <button type="button" disabled={locked || !python} onClick={() => void changeKernel(false)}>Reiniciar kernel</button>
-      <button type="button" aria-label="Elegir entorno Python" disabled={locked || !python} title={interpreter ?? "Python configurado en Tablune"} onClick={() => void changeKernel(true)}>Entorno Python…</button>
-    </header>
     {status && <p className="notebook-status" role="status">{status}</p>}
     {!python && <p className="notebook-status">Este cuaderno usa {language}. Tablune ejecuta celdas de Python.</p>}
     {error && <p className="notebook-status notebook-error" role="alert">{error}</p>}
@@ -240,23 +267,29 @@ export default function NotebookEditor({ projectId, notebook, active, disabled, 
         const code = cell.cell_type === "code";
         const executing = cell.id === activeCell;
         const label = `Celda ${index + 1} · ${code ? "Python" : cell.cell_type === "raw" ? "Texto sin formato" : "Markdown"}`;
+        const renderHeader = (toggle?: ReactNode) => (
+          <header>
+            <span>{code ? `Python [${executing ? "*" : cell.execution_count ?? " " }]` : label.split(" · ")[1]}</span>
+            {code && <button type="button" title="Shift+Enter" disabled={locked || !python} onClick={() => void execute([cell.id])}>Ejecutar</button>}
+            {toggle}
+            <button type="button" disabled={locked || index === 0} aria-label={`Subir celda ${index + 1}`} onClick={() => move(index, -1)}>↑</button>
+            <button type="button" disabled={locked || index === content.cells.length - 1} aria-label={`Bajar celda ${index + 1}`} onClick={() => move(index, 1)}>↓</button>
+            {code && Boolean(cell.outputs?.length) && <button type="button" disabled={locked} onClick={() => patchCell(cell.id, { outputs: [], execution_count: null })}>Borrar salida</button>}
+            <button type="button" disabled={locked} aria-label={`Eliminar celda ${index + 1}`} onClick={() => update({ ...content, cells: content.cells.filter(item => item.id !== cell.id) })}>Eliminar</button>
+          </header>
+        );
+        const editSource = (source: string) => patchCell(cell.id, { source });
         return <article key={cell.id} className={executing ? "notebook-cell running" : "notebook-cell"} aria-label={label}
           onKeyDown={event => {
             if (event.key !== "Enter" || !event.shiftKey || !code || !python) return;
             event.preventDefault();
             void execute([cell.id]);
           }}>
-          <header>
-            <span>{code ? `Python [${executing ? "*" : cell.execution_count ?? " " }]` : label.split(" · ")[1]}</span>
-            {code && <button type="button" title="Shift+Enter" disabled={locked || !python} onClick={() => void execute([cell.id])}>Ejecutar</button>}
-            <button type="button" disabled={locked || index === 0} aria-label={`Subir celda ${index + 1}`} onClick={() => move(index, -1)}>↑</button>
-            <button type="button" disabled={locked || index === content.cells.length - 1} aria-label={`Bajar celda ${index + 1}`} onClick={() => move(index, 1)}>↓</button>
-            {code && Boolean(cell.outputs?.length) && <button type="button" disabled={locked} onClick={() => patchCell(cell.id, { outputs: [], execution_count: null })}>Borrar salida</button>}
-            <button type="button" disabled={locked} aria-label={`Eliminar celda ${index + 1}`} onClick={() => update({ ...content, cells: content.cells.filter(item => item.id !== cell.id) })}>Eliminar</button>
-          </header>
-          {code ? <PythonMacroEditor value={sourceText(cell.source)} label={label} disabled={locked} onChange={source => patchCell(cell.id, { source })} />
-            : <MarkdownCell cell={cell} disabled={locked} label={label} onChange={source => patchCell(cell.id, { source })} />}
-          {code && <NotebookOutputs outputs={(executing ? live : cell.outputs) ?? []} />}
+          {code ? <>
+            {renderHeader()}
+            <PythonMacroEditor value={sourceText(cell.source)} label={label} disabled={locked} onChange={editSource} />
+            <NotebookOutputs outputs={(executing ? live : cell.outputs) ?? []} />
+          </> : <MarkdownCell cell={cell} disabled={locked} label={label} onChange={editSource} renderHeader={renderHeader} />}
         </article>;
       })}
     </div>

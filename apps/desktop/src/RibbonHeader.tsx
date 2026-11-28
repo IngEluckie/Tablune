@@ -40,6 +40,7 @@ export interface RibbonHeaderProps {
   onZoomChange?: (zoom: number) => void;
   navigation?: ReactNode;
   fileActions?: ReactNode;
+  fileTools?: ReactNode;
   onPresentCanvas?: () => void;
   tableAvailable?: boolean;
   documentName: string;
@@ -106,6 +107,7 @@ export default function RibbonHeader({
   onZoomChange,
   navigation,
   fileActions,
+  fileTools,
   onPresentCanvas,
   tableAvailable = true,
   documentName = "",
@@ -322,7 +324,7 @@ export default function RibbonHeader({
           inert={ribbonOpen ? undefined : true}
         >
           <div className="ribbon-content">
-            {activeMenu === "file" && (
+            {activeMenu === "file" && <>
               <div className="ribbon-group" aria-label="File actions">
                 {fileActions}
                 {tableAvailable && <>
@@ -334,7 +336,8 @@ export default function RibbonHeader({
                 <button onClick={onExportView} disabled={busy || mutationsLocked}>Export View</button>
                 </>}
               </div>
-            )}
+              {fileTools}
+            </>}
 
             {activeMenu === "edit" && (
               <div className="ribbon-group" aria-label="Edit actions">

@@ -171,7 +171,7 @@ menu. Open an existing `.ipynb` from **Open…**, or import a copy into a projec
 with **Importar .ipynb…**. Use **Exportar .ipynb…** in the explorer to share a
 project notebook with Jupyter.
 
-Add Python or Markdown cells from the notebook toolbar. Run a Python cell with
+Add Python or Markdown cells from the **File** ribbon. Run a Python cell with
 **Shift+Enter**, or select **Ejecutar todo** to run the cells in document order
 until the first error. Output appears below the cell, including text, errors,
 and PNG/JPEG figures. For Matplotlib figures, install Matplotlib in the notebook's

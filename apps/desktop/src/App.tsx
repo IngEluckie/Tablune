@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import CsvWorkspace from "./CsvWorkspace";
 import { flushCellEdits } from "./CsvGrid";
@@ -24,6 +24,7 @@ const MarkdownEditor = lazy(() => import("./MarkdownEditor"));
 export default function App() {
   const w = useWorkspace();
   const [ribbonTarget, setRibbonTarget] = useState<HTMLDivElement | null>(null);
+  const [notebookFileTools, setNotebookFileTools] = useState<ReactNode>(null);
   const [theme, setTheme] = useState(readThemePreference);
   const [presentingCanvas, setPresentingCanvas] = useState<string | null>(null);
   const [nameRequest, setNameRequest] = useState<{
@@ -419,6 +420,7 @@ export default function App() {
           tableAvailable={false}
           navigation={navigation}
           fileActions={fileActions}
+          fileTools={notebookFileTools}
           busy={w.busy}
           mutationsLocked={w.closeRequest !== null || !!nameRequest}
           onPresentCanvas={activeCanvasKey === null ? undefined : () => setPresentingCanvas(activeCanvasKey)}
@@ -661,6 +663,7 @@ export default function App() {
                 active={w.space === p.projectId && (p.standaloneNotebook || active?.kind === "notebook" && active.id === doc.id)}
                 disabled={locked || w.closeRequest !== null}
                 draft={w.notebookDrafts[`${p.projectId}:${doc.id}`]?.content}
+                onFileToolsChange={setNotebookFileTools}
                 onChange={content => w.editNotebook(p.projectId, doc.id, content)}
                 onFlush={() => w.flushDrafts({ targetId: `project:${p.projectId}` })} />
             </Suspense>

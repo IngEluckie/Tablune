@@ -471,6 +471,11 @@ button { cursor: default; }
 .ribbon-panel button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent-border); }
 .ribbon-panel button:disabled { cursor: not-allowed; opacity: 0.43; }
 .ribbon-divider { width: 1px; height: 28px; margin: 0 3px; background: var(--border); }
+.top-region.ribbon-open:has(.notebook-file-tools) { grid-template-rows: 44px auto; }
+.ribbon-panel:has(.notebook-file-tools) { height: auto; min-height: 54px; }
+.ribbon-content:has(.notebook-file-tools) { height: auto; min-height: 38px; flex-wrap: wrap; gap: 5px 10px; overflow: visible; }
+.ribbon-content:has(.notebook-file-tools) > .ribbon-group { flex-wrap: wrap; }
+.ribbon-content:has(.notebook-file-tools) button { white-space: nowrap; }
 .delimiter-control { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 12px; }
 .delimiter-control select {
   height: 30px;

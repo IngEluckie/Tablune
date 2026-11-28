@@ -99,6 +99,67 @@ it("opens a notebook from a recent file and displays saved output without starti
   expect(screen.queryByRole("button", { name: "Ejecutar HTML" })).toBeNull();
 });
 
+it("keeps the Markdown mode toggle immediately before the move buttons", async () => {
+  const project = { ...summary, standaloneNotebook: false, dirty: false };
+  vi.mocked(ipc.getWorkspaceSummary).mockResolvedValue({ documents: [], projects: [project] });
+
+  render(<App />);
+  const cell = within(await screen.findByRole("article", { name: "Celda 1 · Markdown" }));
+  const moveUp = cell.getByRole("button", { name: "Subir celda 1" });
+  const edit = cell.getByRole("button", { name: "Editar Markdown" });
+  expect(edit.closest("header")).toBe(moveUp.closest("header"));
+  expect(edit.nextElementSibling).toBe(moveUp);
+
+  fireEvent.click(edit);
+  fireEvent.change(cell.getByRole("textbox", { name: "Celda 1 · Markdown" }), { target: { value: "# Actualizado" } });
+  const preview = cell.getByRole("button", { name: "Vista previa" });
+  expect(preview.nextElementSibling).toBe(moveUp);
+  fireEvent.click(preview);
+  expect(cell.getByRole("heading", { name: "Actualizado" })).toBeTruthy();
+});
+
+it.each([
+  { standalone: true, context: "standalone notebook" },
+  { standalone: false, context: "project notebook" },
+])("puts the $context controls in File and binds them to the active notebook", async ({ standalone }) => {
+  const alternate = { id: "alternate", name: "Segundo cuaderno", revision: 0 };
+  const project = {
+    ...summary,
+    standaloneNotebook: standalone,
+    notebooks: standalone ? [notebook] : [notebook, alternate],
+  };
+  vi.mocked(ipc.getWorkspaceSummary).mockResolvedValue({ documents: [], projects: [project] });
+  vi.mocked(ipc.readNotebook).mockImplementation(async (_projectId, id) =>
+    id === alternate.id ? { ...content, cells: [] } : content);
+  vi.mocked(ipc.projectAction).mockResolvedValue(project);
+  vi.mocked(ipc.restartNotebook).mockResolvedValue(undefined);
+
+  render(<App />);
+  const editor = within(await screen.findByRole("region", { name: notebook.name }));
+  await editor.findByRole("article", { name: "Celda 2 · Python" });
+  expect(editor.queryByRole("button", { name: "Ejecutar todo" })).toBeNull();
+  const file = screen.getByRole("button", { name: "File" });
+  fireEvent.click(file);
+  const controls = () => within(screen.getByRole("group", { name: "Acciones del cuaderno" }));
+  expect(within(screen.getByRole("region", { name: "File options" })).getByRole("group", { name: "Acciones del cuaderno" })).toBeTruthy();
+  for (const name of ["+ Python", "+ Markdown", "Ejecutar todo", "Interrumpir", "Reiniciar kernel", "Elegir entorno Python"]) {
+    expect(controls().getByRole("button", { name })).toBeTruthy();
+  }
+  fireEvent.click(controls().getByRole("button", { name: "+ Markdown" }));
+  expect(await editor.findByRole("article", { name: "Celda 3 · Markdown" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "View" }));
+  expect(screen.queryByRole("group", { name: "Acciones del cuaderno" })).toBeNull();
+  fireEvent.click(file);
+  if (!standalone) {
+    fireEvent.click(screen.getByRole("treeitem", { name: /Segundo cuaderno/ }));
+    await screen.findByRole("region", { name: alternate.name });
+    await waitFor(() => expect((controls().getByRole("button", { name: "Ejecutar todo" }) as HTMLButtonElement).disabled).toBe(true));
+  }
+  fireEvent.click(controls().getByRole("button", { name: "Reiniciar kernel" }));
+  await waitFor(() => expect(ipc.restartNotebook).toHaveBeenCalledWith(project.projectId, standalone ? notebook.id : alternate.id));
+});
+
 it("shows printed output in the project cell and reports a later run without output", async () => {
   const project = { ...summary, standaloneNotebook: false, dirty: false };
   vi.mocked(ipc.getWorkspaceSummary).mockResolvedValue({ documents: [], projects: [project] });
