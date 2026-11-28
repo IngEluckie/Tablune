@@ -23,6 +23,7 @@
     "@milkdown/kit": "7.23.0",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-dialog": "2.7.1",
+    "mdast-util-from-markdown": "2.1.0",
     "react": "19.2.7",
     "react-dom": "19.2.7"
   },

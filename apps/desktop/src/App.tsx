@@ -18,6 +18,7 @@ import * as ipc from "./ipc";
 import type { DocumentSummary, MarkdownDocument, ProjectSummary } from "./types";
 
 const CanvasEditor = lazy(() => import("./CanvasEditor"));
+const NotebookEditor = lazy(() => import("./NotebookEditor"));
 const MarkdownEditor = lazy(() => import("./MarkdownEditor"));
 
 export default function App() {
@@ -35,6 +36,7 @@ export default function App() {
       setNameRequest({ title, value, resolve }),
     );
   const project = w.workspace.projects?.find((p) => p.projectId === w.space);
+  const projectLabel = (p: ProjectSummary) => p.standaloneNotebook && p.path ? p.path.split(/[\\/]/).at(-1) ?? p.name : p.name;
   const activeTab = project ? w.selected[project.projectId] : null;
   const activeCanvas = project?.standaloneCanvas ? project.canvases?.[0]
     : activeTab?.kind === "canvas" ? project?.canvases?.find(doc => doc.id === activeTab.id) : undefined;
@@ -187,7 +189,8 @@ export default function App() {
     if (!entry) throw new Error("El elemento ya no existe");
     const name = projectEntryRenamedName(entry, value);
     if (name === entry.name) return;
-    if (tab.kind === "markdown") await w.actMarkdown(projectId, tab.id, { kind: "rename", name });
+    if (tab.kind === "notebook") await w.perform(projectId, { kind: "renameNotebook", notebookId: tab.id, name });
+    else if (tab.kind === "markdown") await w.actMarkdown(projectId, tab.id, { kind: "rename", name });
     else if (tab.kind === "canvas") await w.perform(projectId, { kind: "renameCanvas", canvasId: tab.id, name });
     else if (tab.kind === "table") await w.perform(projectId, { kind: "renameTable", tableId: tab.id, name });
     else if (tab.kind === "script") {
@@ -199,7 +202,7 @@ export default function App() {
   const renameItem = (p: ProjectSummary, tab: ProjectTab) => w.guard(async () => {
     const entry = projectEntries(p).find(e => e.id === tab.id && e.kind === tab.kind);
     if (!entry) return;
-    const title = tab.kind === "markdown" ? "Rename document" : tab.kind === "canvas" ? "Renombrar lienzo" : tab.kind === "table" ? "Rename table" : "Rename script";
+    const title = tab.kind === "notebook" ? "Renombrar cuaderno" : tab.kind === "markdown" ? "Rename document" : tab.kind === "canvas" ? "Renombrar lienzo" : tab.kind === "table" ? "Rename table" : "Rename script";
     const name = await requestName(title, projectEntryRenameLabel(entry));
     if (name) await commitItemName(p.projectId, tab, name);
   });
@@ -212,6 +215,12 @@ export default function App() {
         ))
       )
         return;
+      if (tab.kind === "notebook") {
+        await w.flushDrafts();
+        await w.perform(p.projectId, { kind: "deleteNotebook", notebookId: tab.id });
+        w.closeTab(p.projectId, tab);
+        return;
+      }
       if (tab.kind === "canvas") {
         await w.flushDrafts(); await w.perform(p.projectId,{kind:"deleteCanvas",canvasId:tab.id});
         w.closeTab(p.projectId,tab); return;
@@ -236,6 +245,13 @@ export default function App() {
         (c) => c.projectId === p.projectId,
       );
       if (!current) return;
+      if (tab.kind === "notebook") {
+        const doc = current.notebooks?.find(item => item.id === tab.id);
+        if (!doc) return;
+        const destination = await save({ defaultPath: `${doc.name}.ipynb`, filters: [{ name: "Jupyter Notebook", extensions: ["ipynb"] }] });
+        if (destination) await ipc.exportNotebook(p.projectId, tab.id, /\.ipynb$/i.test(destination) ? destination : `${destination}.ipynb`);
+        return;
+      }
       const table = current.tables.find((t) => t.id === tab.id);
       const script = current.scripts.find((s) => s.id === tab.id);
       const path = await save({
@@ -254,12 +270,13 @@ export default function App() {
       else if (script) await ipc.writeMacroScript(path, script.code);
     });
   const tabName = (p: ProjectSummary, t: ProjectTab) =>
-    t.kind === "canvas" ? p.canvases?.find(c=>c.id===t.id)?.name : t.kind === "markdown" ? p.markdown?.find(d => d.id === t.id)?.name : t.kind === "functions"
+    t.kind === "notebook" ? p.notebooks?.find(doc => doc.id === t.id)?.name : t.kind === "canvas" ? p.canvases?.find(c=>c.id===t.id)?.name : t.kind === "markdown" ? p.markdown?.find(d => d.id === t.id)?.name : t.kind === "functions"
       ? "Functions"
       : t.kind === "table"
         ? p.tables.find((x) => x.id === t.id)?.document.displayName
         : p.scripts.find((x) => x.id === t.id)?.name;
   const hasDrafts = (id: number) =>
+    Object.keys(w.notebookDrafts).some(key => key.startsWith(`${id}:`)) ||
     Object.keys(w.canvasDrafts).some(key=>key.startsWith(`${id}:`)) ||
     Object.keys(w.drafts).some((key) => key.startsWith(`${id}:`)) ||
     w.functionDrafts[id] !== undefined || Object.keys(w.markdownDrafts).some(key => key.startsWith(`${id}:`));
@@ -270,7 +287,7 @@ export default function App() {
       .map((d) => ({ key: `csv-${d.documentId}`, name: d.displayName })),
     ...(w.workspace.projects ?? [])
       .filter((p) => p.dirty || hasDrafts(p.projectId))
-      .map((p) => ({ key: `project-${p.projectId}`, name: p.name })),
+      .map((p) => ({ key: `project-${p.projectId}`, name: projectLabel(p) })),
   ];
   const tableRibbonVisible = w.space === "csv"
     ? w.workspace.documents.length > 0
@@ -312,7 +329,7 @@ export default function App() {
             <option value="markdown">Documents ({w.workspace.markdown?.length ?? 0})</option>
             {w.workspace.projects?.map((p) => (
               <option key={p.projectId} value={p.projectId}>
-                {p.name}
+                {projectLabel(p)}
                 {p.dirty || hasDrafts(p.projectId) ? " •" : ""}
               </option>
             ))}
@@ -327,7 +344,7 @@ export default function App() {
               disabled={w.busy || w.savingProjects.includes(project.projectId)}
               onClick={() => void saveProject(project)}
             >
-              {project.standaloneCanvas ? "Save canvas" : "Save project"}
+              {project.standaloneNotebook ? "Guardar cuaderno" : project.standaloneCanvas ? "Save canvas" : "Save project"}
             </button>
             <button
               disabled={w.busy || w.savingProjects.includes(project.projectId)}
@@ -342,7 +359,7 @@ export default function App() {
                 void w.guard(() => w.requestClose(project.projectId))
               }
             >
-              {project.standaloneCanvas ? "Close canvas" : "Close project"}
+              {project.standaloneNotebook ? "Cerrar cuaderno" : project.standaloneCanvas ? "Close canvas" : "Close project"}
             </button>
           </>
         )}
@@ -353,6 +370,7 @@ export default function App() {
     const next = await w.perform(projectId, { kind: "importDocument", path, folderId });
     w.openTab(projectId, { kind: "markdown", id: next.markdown!.at(-1)!.id });
   });
+  const copyTargets = w.workspace.projects?.filter(p => !p.standaloneNotebook) ?? [];
   const markdownPane = (doc: MarkdownDocument, projectId: number | null, active: boolean) => {
     const key = `${projectId ?? "file"}:${doc.id}`;
     const locked = w.busy || w.closeRequest !== null || (projectId !== null && w.savingProjects.includes(projectId));
@@ -369,10 +387,10 @@ export default function App() {
             const copy = await w.actMarkdown(null, doc.id, { kind: "copyToProject", targetProjectId: p.projectId });
             w.openTab(p.projectId, { kind: "markdown", id: copy.id });
           })}>Create project…</button>
-          {!!w.workspace.projects?.length && <select aria-label="Copy document to project" value="" disabled={locked} onChange={event => {
+          {copyTargets.length > 0 && <select aria-label="Copy document to project" value="" disabled={locked} onChange={event => {
             const targetProjectId = Number(event.target.value);
             void w.guard(async () => { const copy = await w.actMarkdown(null, doc.id, { kind: "copyToProject", targetProjectId }); w.openTab(targetProjectId, { kind: "markdown", id: copy.id }); });
-          }}><option value="" disabled>Add to project…</option>{w.workspace.projects.map(p => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}</select>}
+          }}><option value="" disabled>Add to project…</option>{copyTargets.map(p => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}</select>}
           <button disabled={locked} onClick={() => void w.guard(() => w.closeMarkdown(doc.id))}>Close document</button>
         </>}
       </div>}
@@ -380,7 +398,7 @@ export default function App() {
         value={w.markdownDrafts[key] ?? doc.content} disabled={locked}
         linkTargets={projectId === null ? [] : (() => {
           const current = w.workspace.projects?.find(p => p.projectId === projectId);
-          return current ? projectEntries(current).filter((entry): entry is typeof entry & { kind: "markdown" | "table" | "script" } => entry.kind !== "folder" && entry.kind !== "canvas" && entry.id !== doc.id).map(entry => ({ ...entry, path: projectItemPath(current, entry.id) })) : [];
+          return current ? projectEntries(current).filter((entry): entry is typeof entry & { kind: "markdown" | "table" | "script" } => entry.kind !== "folder" && entry.kind !== "canvas" && entry.kind !== "notebook" && entry.id !== doc.id).map(entry => ({ ...entry, path: projectItemPath(current, entry.id) })) : [];
         })()}
         onOpenLink={link => void w.guard(async () => {
           if (link.kind === "file") { await w.openPath(link.value); return; }
@@ -428,6 +446,9 @@ export default function App() {
               </div>
             </div>
             <div className="home-start">
+              <button disabled={!w.ready || w.busy} onClick={() => void w.guard(w.newNotebook)}>
+                <strong>Nuevo cuaderno Python</strong><span>Ejecuta Python por celdas y documenta los resultados</span>
+              </button>
               <button disabled={!w.ready || w.busy} onClick={()=>void w.guard(w.newCanvas)}><strong>New canvas</strong><span>Draw shapes and connectors in a standalone canvas</span></button>
               <button disabled={!w.ready || w.busy} onClick={() => void w.guard(() => w.newMarkdown())}><strong>New document</strong><span>Write a Markdown document with images</span></button>
               <button
@@ -468,7 +489,7 @@ export default function App() {
                       key={p.projectId}
                       onClick={() => w.setSpace(p.projectId)}
                     >
-                      {p.name} · {p.standaloneCanvas ? "Canvas" : `${p.tables.length} tables`}
+                      {projectLabel(p)} · {p.standaloneNotebook ? "Cuaderno Python" : p.standaloneCanvas ? "Canvas" : `${p.tables.length} tables`}
                       {p.dirty || hasDrafts(p.projectId) ? " · Unsaved" : ""}
                     </button>
                   ))}
@@ -490,14 +511,14 @@ export default function App() {
                         onClick={() => void w.guard(() => w.openPath(r.path))}
                       >
                         <span className="recent-kind">
-                          {r.kind === "project" ? "◆" : r.kind === "canvas" ? "◇" : "▤"}
+                          {r.kind === "project" ? "◆" : r.kind === "canvas" ? "◇" : r.kind === "notebook" ? "▥" : "▤"}
                         </span>
                         <span>
                           <strong>{r.path.split(/[\\/]/).at(-1)}</strong>
                           <small>
                             {r.kind === "project"
                               ? "Tablune project"
-                              : r.kind === "canvas" ? "Canvas document" : r.kind === "markdown" ? "Markdown document" : "CSV file"}{" "}
+                              : r.kind === "canvas" ? "Canvas document" : r.kind === "markdown" ? "Markdown document" : r.kind === "notebook" ? "Cuaderno Python" : "CSV file"}{" "}
                             · {r.path}
                           </small>
                         </span>
@@ -634,6 +655,25 @@ export default function App() {
                         />
                       </div>
                     ));
+          const notebooks = p.notebooks?.map(doc => (
+            <Suspense key={doc.id} fallback={w.space === p.projectId ? <p>Cargando cuaderno…</p> : null}>
+              <NotebookEditor projectId={p.projectId} notebook={doc}
+                active={w.space === p.projectId && (p.standaloneNotebook || active?.kind === "notebook" && active.id === doc.id)}
+                disabled={locked || w.closeRequest !== null}
+                draft={w.notebookDrafts[`${p.projectId}:${doc.id}`]?.content}
+                onChange={content => w.editNotebook(p.projectId, doc.id, content)}
+                onFlush={() => w.flushDrafts({ targetId: `project:${p.projectId}` })} />
+            </Suspense>
+          ));
+          if (p.standaloneNotebook) return <section key={p.projectId} className="standalone-notebook space-pane" hidden={w.space !== p.projectId}>
+            <div className="markdown-file-actions">
+              <strong>{projectLabel(p)}{p.dirty || hasDrafts(p.projectId) ? " •" : ""}</strong>
+              <button disabled={locked} onClick={() => void saveProject(p)}>Guardar cuaderno</button>
+              <button disabled={locked} onClick={() => void saveProject(p, true)}>Guardar como…</button>
+              <button disabled={locked} onClick={() => void w.guard(() => w.requestClose(p.projectId))}>Cerrar cuaderno</button>
+            </div>
+            {notebooks}
+          </section>;
           if(p.standaloneCanvas) return <section key={p.projectId} className="standalone-canvas space-pane" hidden={w.space!==p.projectId}>
             <div className="markdown-file-actions"><strong>{p.path?.split(/[\\/]/).at(-1) ?? p.name}{p.dirty || hasDrafts(p.projectId) ? " •" : ""}</strong><button disabled={locked} onClick={()=>void saveProject(p)}>Save canvas</button><button disabled={locked} onClick={()=>void saveProject(p,true)}>Save as…</button><button disabled={locked} onClick={()=>void w.guard(()=>w.requestClose(p.projectId))}>Close canvas</button></div>
             {p.canvases?.map(doc=><Suspense key={doc.id} fallback={<p>Cargando lienzo…</p>}><CanvasEditor document={doc} value={w.canvasDrafts[`${p.projectId}:${doc.id}`]??doc.content} project={p} active={w.space===p.projectId} disabled={locked||w.closeRequest!==null}
@@ -713,6 +753,10 @@ export default function App() {
                   onCreate={(kind, folderId) => {
                     if (kind === "table") void newTable(p, folderId);
                     else if (kind === "script") void newScript(p, folderId);
+                    else if (kind === "notebook") void w.guard(async () => {
+                      const next = await w.perform(p.projectId, { kind: "newNotebook", folderId });
+                      w.openTab(p.projectId, { kind: "notebook", id: next.notebooks!.at(-1)!.id });
+                    });
                     else if (kind === "canvas") void w.guard(async () => {
                       await w.flushDrafts();
                       const next = await w.perform(p.projectId,{kind:"newCanvas",name:"Lienzo",folderId});
@@ -726,6 +770,12 @@ export default function App() {
                   onImport={(kind, folderId) => {
                     if (kind === "table") void importTables(p, folderId);
                     else if (kind === "script") void importScript(p, folderId);
+                    else if (kind === "notebook") void w.guard(async () => {
+                      const path = await open({ filters: [{ name: "Jupyter Notebook", extensions: ["ipynb"] }] });
+                      if (typeof path !== "string") return;
+                      const next = await w.perform(p.projectId, { kind: "importNotebook", path, folderId });
+                      w.openTab(p.projectId, { kind: "notebook", id: next.notebooks!.at(-1)!.id });
+                    });
                     else void importMarkdown(p.projectId, folderId);
                   }}
                   onRename={tab => void renameItem(p, tab)}
@@ -777,6 +827,7 @@ export default function App() {
                     onClosePresentation={presentationOpen && presentingCanvas === `${p.projectId}:${doc.id}` ? endPresentation : undefined}
                     onChange={content=>w.editCanvas(p.projectId,doc.id,content)} onOpen={target=>w.openTab(p.projectId,{kind:target.kind,id:target.id},"main")} onError={w.report}/></Suspense>
                 </div>)}
+                {notebooks}
                 {p.markdown?.map(doc => markdownPane(doc, p.projectId, active?.kind === "markdown" && active.id === doc.id))}
                 {scriptPanes.filter((_, index) => mainScriptIds.has(p.scripts[index].id))}
                 <div className="grid-host" hidden={!table}>

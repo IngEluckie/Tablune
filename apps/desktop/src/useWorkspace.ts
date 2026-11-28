@@ -1,4 +1,5 @@
 import { isPythonJobActive, showPythonJobs } from "./pythonJobs";
+import type { NotebookContent } from "./notebookModel";
 import type { CanvasContent } from "./canvasModel";
 import { flushMarkdownEditors } from "./markdownPending";
 import { listen } from "@tauri-apps/api/event";
@@ -21,7 +22,7 @@ import type {
 } from "./types";
 
 export type Space = "home" | "csv" | "markdown" | number;
-export type ProjectTab = { kind: "table" | "script" | "functions" | "markdown" | "canvas"; id: string };
+export type ProjectTab = { kind: "table" | "script" | "functions" | "markdown" | "canvas" | "notebook"; id: string };
 export type ScriptDraft = Pick<ScriptSummary, "name" | "code" | "inputTableId">;
 const basename = (path: string) => path.split(/[\\/]/).at(-1) ?? path;
 export function useWorkspace() {
@@ -51,6 +52,15 @@ export function useWorkspace() {
   const editCanvas = (projectId: number, id: string, content: CanvasContent) => {
     const next = { ...canvasDraftsRef.current, [`${projectId}:${id}`]: content };
     canvasDraftsRef.current = next; setCanvasDrafts(next);
+  };
+  const [notebookDrafts, setNotebookDrafts] = useState<Record<string, { content: NotebookContent; change: number }>>({});
+  const notebookDraftsRef = useRef(notebookDrafts);
+  const notebookChange = useRef(0);
+  const editNotebook = (projectId: number, id: string, content: NotebookContent) => {
+    if (!workspaceRef.current.projects?.find(p => p.projectId === projectId)?.notebooks?.some(doc => doc.id === id)) return;
+    const next = { ...notebookDraftsRef.current, [`${projectId}:${id}`]: { content, change: ++notebookChange.current } };
+    notebookDraftsRef.current = next;
+    setNotebookDrafts(next);
   };
   const [tabs, setTabs] = useState<Record<number, ProjectTab[]>>({});
   const tabsRef = useRef(tabs); tabsRef.current = tabs;
@@ -202,6 +212,21 @@ export function useWorkspace() {
             const next = { ...canvasDraftsRef.current }; delete next[key]; canvasDraftsRef.current = next; setCanvasDrafts(next);
           }
         }
+        for (const [key, draft] of Object.entries(notebookDraftsRef.current)) {
+          const [owner, id] = key.split(":");
+          if (options?.targetId && options.targetId !== `project:${owner}`) continue;
+          const projectId = Number(owner);
+          const doc = workspaceRef.current.projects?.find(p => p.projectId === projectId)?.notebooks?.find(d => d.id === id);
+          if (doc) updateProject(await ipc.projectAction(projectId, {
+            kind: "updateNotebook", notebookId: id, expectedRevision: doc.revision, content: draft.content,
+          }));
+          if (notebookDraftsRef.current[key] === draft) {
+            const next = { ...notebookDraftsRef.current };
+            delete next[key];
+            notebookDraftsRef.current = next;
+            setNotebookDrafts(next);
+          }
+        }
         for (const [key, content] of Object.entries(markdownDraftsRef.current)) {
           const [owner, id] = key.split(":");
           const projectId = owner === "file" ? null : Number(owner);
@@ -348,12 +373,12 @@ export function useWorkspace() {
         (p) => p.projectId === projectId,
       );
       if (!project) return false;
-      const extension = project.standaloneCanvas ? "tlcanvas" : "tablune";
+      const extension = project.standaloneNotebook ? "ipynb" : project.standaloneCanvas ? "tlcanvas" : "tablune";
       let path = saveAs ? null : project.path;
       if (!path)
         path = await save({
           defaultPath: `${project.name}.${extension}`,
-          filters: [{ name: project.standaloneCanvas ? "Tablune canvas" : "Tablune project", extensions: [extension] }],
+          filters: [{ name: project.standaloneNotebook ? "Jupyter Notebook" : project.standaloneCanvas ? "Tablune canvas" : "Tablune project", extensions: [extension] }],
         });
       if (!path) return false;
       if (!path.toLowerCase().endsWith(`.${extension}`)) path += `.${extension}`;
@@ -433,6 +458,11 @@ export function useWorkspace() {
     const p=await ipc.newStandaloneCanvas();updateProject(p);
     openTab(p.projectId,{kind:"canvas",id:p.canvases![0].id});
   };
+  const newNotebook = async () => {
+    const project = await ipc.newNotebook();
+    updateProject(project);
+    openTab(project.projectId, { kind: "notebook", id: project.notebooks![0].id });
+  };
   const newCsv = async () => {
     const d = await ipc.newSession();
     commit({
@@ -446,7 +476,7 @@ export function useWorkspace() {
     if (/\.(md|markdown)$/i.test(path)) {
       const doc = await actMarkdown(null, null, { kind: "open", path });
       setSelectedMarkdown(doc.id); setSpace("markdown");
-    } else if (/\.(tablune|tlcanvas)$/i.test(path)) {
+    } else if (/\.(tablune|tlcanvas|ipynb)$/i.test(path)) {
       const p = await ipc.openProject(path);
       updateProject(p);
       setSpace(p.projectId);
@@ -454,6 +484,7 @@ export function useWorkspace() {
         openTab(p.projectId, { kind: "table", id: p.tables[0].id });
       else if (!selected[p.projectId] && p.canvases?.[0]) openTab(p.projectId, { kind: "canvas", id: p.canvases[0].id });
       else if (!selected[p.projectId] && p.markdown?.[0]) openTab(p.projectId, { kind: "markdown", id: p.markdown[0].id });
+      else if (!selected[p.projectId] && p.notebooks?.[0]) openTab(p.projectId, { kind: "notebook", id: p.notebooks[0].id });
     } else {
       let d = await ipc.openSession(path);
       if (
@@ -485,7 +516,7 @@ export function useWorkspace() {
       filters: [
         {
           name: "Data files and projects",
-          extensions: ["csv", "tsv", "txt", "md", "markdown", "tablune", "tlcanvas"],
+          extensions: ["csv", "tsv", "txt", "md", "markdown", "tablune", "tlcanvas", "ipynb"],
         },
       ],
     });
@@ -555,6 +586,11 @@ export function useWorkspace() {
         )
       )
         throw new Error("Cancel the calculation before closing.");
+      const hasNotebooks = workspaceRef.current.projects?.some(project =>
+        (request === "app" || request === project.projectId) && project.notebooks?.length);
+      if (hasNotebooks && await ipc.notebookRunning(request === "app" ? null : request)) {
+        throw new Error("Interrumpe la ejecución del cuaderno antes de cerrar.");
+      }
       const activeJobs = (await ipc.getPythonJobs()).filter(job => isPythonJobActive(job) && (request === "app" || job.projectId === request));
       if (activeJobs.length) {
         showPythonJobs(activeJobs[0].id);
@@ -617,6 +653,7 @@ export function useWorkspace() {
             openTab(p.projectId, { kind: "table", id: p.tables[0].id });
           else if (p.canvases?.[0]) openTab(p.projectId, { kind: "canvas", id: p.canvases[0].id });
           else if (p.markdown?.[0]) openTab(p.projectId, { kind: "markdown", id: p.markdown[0].id });
+          else if (p.notebooks?.[0]) openTab(p.projectId, { kind: "notebook", id: p.notebooks[0].id });
         } else if (next.markdown?.length) {
           setSpace("markdown"); setSelectedMarkdown(next.markdown[0].id);
         } else if (next.documents.length) {
@@ -674,7 +711,7 @@ export function useWorkspace() {
   }, [report]);
   // Debounced durable drafts, including projects with no table edits.
   useEffect(() => {
-    if (!Object.keys(canvasDrafts).length && !Object.keys(markdownDrafts).length && !Object.keys(drafts).length && !Object.keys(functionDrafts).length)
+    if (!Object.keys(notebookDrafts).length && !Object.keys(canvasDrafts).length && !Object.keys(markdownDrafts).length && !Object.keys(drafts).length && !Object.keys(functionDrafts).length)
       return;
     const timer = window.setTimeout(() => {
       if (closingRef.current) return;
@@ -683,7 +720,7 @@ export function useWorkspace() {
         .catch(report);
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [drafts, functionDrafts, markdownDrafts, canvasDrafts, flushDrafts, report]);
+  }, [drafts, functionDrafts, markdownDrafts, canvasDrafts, notebookDrafts, flushDrafts, report]);
   const recoveryKey = JSON.stringify([
     workspace.markdown?.map(d => [d.id, d.revision, d.dirty]),
     workspace.documents.map((d) => [d.documentId, d.revision, d.dirty]),
@@ -768,17 +805,18 @@ export function useWorkspace() {
         revision: JSON.stringify([d.revision, markdownDrafts[`file:${d.id}`]]) })),
       ...(workspace.projects ?? []).map(p => {
         const scripts = Object.entries(drafts).filter(([key]) => key.startsWith(`${p.projectId}:`));
+        const notebooks = (p.notebooks ?? []).map(doc => notebookDrafts[`${p.projectId}:${doc.id}`]?.change ?? 0);
         const canvases = Object.entries(canvasDrafts).filter(([key]) => key.startsWith(`${p.projectId}:`));
         const documents = Object.entries(markdownDrafts).filter(([key]) => key.startsWith(`${p.projectId}:`));
         return { id: `project:${p.projectId}`, preferenceKey: `project:${p.path ?? p.persistentId}`, path: p.path,
-          dirty: p.dirty || canvases.length > 0 || scripts.length > 0 || documents.length > 0 || functionDrafts[p.projectId] !== undefined,
-          revision: JSON.stringify([p.revision, p.tables.map(t => [t.id, t.document.revision, t.document.calculationRevision]), scripts, documents, canvases, functionDrafts[p.projectId]]) };
+          dirty: p.dirty || notebooks.some(Boolean) || canvases.length > 0 || scripts.length > 0 || documents.length > 0 || functionDrafts[p.projectId] !== undefined,
+          revision: JSON.stringify([p.revision, p.tables.map(t => [t.id, t.document.revision, t.document.calculationRevision]), scripts, documents, canvases, notebooks, functionDrafts[p.projectId]]) };
       }),
     ].map(target => ({ ...target, save: () => autosaveTarget(target.id) }));
     saves.reconcile(targets, ready && !busy && closeRequest === null);
   });
   return {
-    saves, saveCsv, canvasDrafts, editCanvas,
+    saves, saveCsv, canvasDrafts, editCanvas, notebookDrafts, editNotebook, newNotebook,
     selectedMarkdown, setSelectedMarkdown, markdownDrafts, editMarkdown, actMarkdown, newMarkdown, saveMarkdown, closeMarkdown,
     functionDrafts,
     editFunctions,

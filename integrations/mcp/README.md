@@ -1,7 +1,7 @@
 # Tablune Sheets MCP — consultas y edición local
 
 Conector MCP de solo lectura para proyectos **guardados** `.tablune` (formatos
-1–9) por defecto, con edición opcional de proyectos **abiertos** desde la versión
+1–10) por defecto, con edición opcional de proyectos **abiertos** desde la versión
 0.2. Funciona como proceso local por `stdio`, usando el SDK oficial de MCP
 2.3.0. No requiere abrir Tablune ni contratar alojamiento o una API de IA.
 
@@ -13,7 +13,7 @@ Conector MCP de solo lectura para proyectos **guardados** `.tablune` (formatos
 | `list_projects` | Encontrar proyectos y su versión guardada. |
 | `inspect_project` | Obtener los identificadores de tablas/documentos, carpetas, dimensiones y estado de fórmulas. |
 | `read_table` | Leer rangos como `A1:F30`, con fuentes, resultados guardados y celdas combinadas. |
-| `read_document` | Leer Markdown, scripts, Functions o el JSON de un lienzo, por partes. |
+| `read_document` | Leer Markdown, scripts, Functions, lienzos y cuadernos Jupyter, por partes. |
 | `search_project` | Buscar texto en tablas, resultados guardados, Markdown y scripts, con celdas o líneas de referencia. |
 | `profile_table` | Contar vacíos, valores y errores; obtener frecuencias, sumas, mínimos, máximos y promedios. |
 
@@ -128,7 +128,7 @@ ni convierte formatos; rechaza versiones nuevas hasta que su lector se actualice
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-Las pruebas generan archivos temporales: formatos 1–9, consultas, cálculos
+Las pruebas generan archivos temporales: formatos 1–10, consultas, cálculos
 pendientes, precisión decimal, paginación, archivos dañados, límites, rutas,
 versiones concurrentes y ausencia de escrituras o ejecución. También arrancan un
 proceso MCP real y usan el cliente oficial en modos actual y heredado.

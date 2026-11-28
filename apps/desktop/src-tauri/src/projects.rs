@@ -6,6 +6,8 @@ mod archive;
 pub mod bridge;
 #[path = "canvas.rs"]
 pub mod canvas;
+#[path = "notebook.rs"]
+pub mod notebook;
 #[path = "project_tree.rs"]
 mod tree;
 pub use tree::{ProjectFolder, ProjectOrganization};
@@ -51,6 +53,10 @@ pub struct TableMetadata {
 pub struct ProjectData {
     #[serde(default)]
     pub standalone_canvas: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub standalone_notebook: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notebooks: Vec<notebook::NotebookDocument>,
     #[serde(default)]
     pub canvases: Vec<canvas::CanvasDocument>,
     #[serde(default)]
@@ -69,6 +75,10 @@ pub struct ProjectData {
     #[serde(skip)]
     pub rows: Vec<Vec<Vec<String>>>,
 }
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTableSummary {
@@ -79,6 +89,8 @@ pub struct ProjectTableSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSummary {
     pub standalone_canvas: bool,
+    pub standalone_notebook: bool,
+    pub notebooks: Vec<notebook::NotebookSummary>,
     pub canvases: Vec<canvas::CanvasDocument>,
     pub organization: ProjectOrganization,
     pub markdown: Vec<super::markdown::MarkdownDocument>,
@@ -153,10 +165,12 @@ struct ProjectPathReservation {
 }
 impl ProjectPathReservation {
     fn acquire(path: &Path) -> Result<Self, String> {
-        if !path.extension().is_some_and(|e| {
-            e.eq_ignore_ascii_case("tablune") || e.eq_ignore_ascii_case("tlcanvas")
-        }) {
-            return Err("Use the .tablune or .tlcanvas extension".into());
+        if !notebook::is_path(path)
+            && !path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("tablune") || e.eq_ignore_ascii_case("tlcanvas")
+            })
+        {
+            return Err("Use the .tablune, .tlcanvas or .ipynb extension".into());
         }
         Ok(Self {
             _path: FilePathOperation::acquire(path)?,
@@ -279,7 +293,7 @@ impl ProjectSession {
             calculation_generation: 0,
         };
         project.checkpoint_calculation()?;
-        project.data.version = 9;
+        project.data.version = project.data.version.max(9);
         project.data.rows.clear();
         if !dirty {
             project.saved_signature = project.signature()?;
@@ -415,6 +429,13 @@ impl ProjectSession {
         }
         Ok(ProjectSummary {
             standalone_canvas: self.data.standalone_canvas,
+            standalone_notebook: self.data.standalone_notebook,
+            notebooks: self
+                .data
+                .notebooks
+                .iter()
+                .map(|doc| doc.summary.clone())
+                .collect(),
             canvases: self.data.canvases.clone(),
             organization: self.data.organization.clone(),
             markdown: self.data.markdown.clone(),
@@ -467,6 +488,32 @@ impl ProjectSession {
         crate::images::retain_referenced(&mut data);
         data
     }
+    fn add_notebook(
+        &mut self,
+        title: &str,
+        content: serde_json::Value,
+        folder: Option<String>,
+    ) -> Result<(), String> {
+        self.ensure_folder(folder.as_deref())?;
+        let title = unique_name(
+            &tree::folder_name(title)?,
+            self.data
+                .notebooks
+                .iter()
+                .map(|doc| doc.summary.name.clone()),
+        );
+        let doc = notebook::NotebookDocument::new(tree::folder_name(&title)?, content);
+        if let Some(folder) = folder {
+            self.data
+                .organization
+                .item_folders
+                .insert(doc.summary.id.clone(), folder);
+        }
+        self.data.notebooks.push(doc);
+        self.data.version = notebook::FORMAT;
+        Ok(())
+    }
+
     fn add_table(&mut self, mut session: DocumentSession, title: &str) -> Result<u64, String> {
         let title = unique_name(
             &name(title)?,
@@ -550,10 +597,11 @@ pub(super) fn ensure_not_project_path(state: &WorkspaceState, path: &Path) -> Re
             return Err("An open project already uses this path".into());
         }
     }
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("tablune") || e.eq_ignore_ascii_case("tlcanvas"))
-    {
+    if path.extension().is_some_and(|e| {
+        e.eq_ignore_ascii_case("tablune")
+            || e.eq_ignore_ascii_case("tlcanvas")
+            || e.eq_ignore_ascii_case("ipynb")
+    }) {
         return Err("Use project open/save for .tablune files".into());
     }
     Ok(())
@@ -581,6 +629,8 @@ pub(super) fn project_new_internal(
     let mut project = ProjectSession::from_data(
         ProjectData {
             standalone_canvas: false,
+            standalone_notebook: false,
+            notebooks: Vec::new(),
             canvases: Vec::new(),
             organization: ProjectOrganization::default(),
             markdown: Vec::new(),
@@ -607,6 +657,24 @@ pub(super) fn project_new_internal(
     registry(state)?.push(Arc::new(ProjectHandle::new(project)));
     Ok(summary)
 }
+fn project_file_kind(path: &Path) -> &'static str {
+    if notebook::is_path(path) {
+        "notebook"
+    } else if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("tlcanvas"))
+    {
+        "canvas"
+    } else {
+        "project"
+    }
+}
+
+fn project_extension_matches(data: &ProjectData, path: &Path) -> bool {
+    data.standalone_canvas == (project_file_kind(path) == "canvas")
+        && data.standalone_notebook == notebook::is_path(path)
+}
+
 #[tauri::command]
 pub async fn project_open(app: AppHandle, path: String) -> Result<ProjectSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -622,53 +690,37 @@ fn project_open_internal(
 ) -> Result<ProjectSummary, String> {
     let _reservation = ProjectPathReservation::acquire(Path::new(&path))?;
     let key = canonical_key(Path::new(&path));
-    {
-        let items = registry(state)?.clone();
-        for p in items {
-            let p = lock_project(&p)?;
-            if p.path.as_deref().is_some_and(|p| canonical_key(p) == key) {
-                remember(
-                    app,
-                    &path,
-                    if Path::new(&path)
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("tlcanvas"))
-                    {
-                        "canvas"
-                    } else {
-                        "project"
-                    },
-                );
-                return p.summary();
-            }
+    let file = Path::new(&path);
+    for item in registry(state)?.clone() {
+        let project = lock_project(&item)?;
+        if project
+            .path
+            .as_deref()
+            .is_some_and(|p| canonical_key(p) == key)
+        {
+            remember(app, &path, project_file_kind(file));
+            return project.summary();
         }
     }
-    let data = archive::read(Path::new(&path))?;
-    if data.standalone_canvas
-        != Path::new(&path)
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("tlcanvas"))
-    {
+    let data = if notebook::is_path(file) {
+        notebook::standalone(notebook::title(file)?, notebook::read(file)?)
+    } else {
+        archive::read(file)?
+    };
+    if !project_extension_matches(&data, file) {
         return Err("File extension does not match its document type".into());
     }
     let project = ProjectSession::from_data(data, Some(PathBuf::from(&path)), false)?;
     let mut registry = registry(state)?;
-    for p in registry.iter() {
-        let p = lock_project(p)?;
-        if p.path.as_deref().is_some_and(|p| canonical_key(p) == key) {
-            remember(
-                app,
-                &path,
-                if Path::new(&path)
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("tlcanvas"))
-                {
-                    "canvas"
-                } else {
-                    "project"
-                },
-            );
-            return p.summary();
+    for item in registry.iter() {
+        let project = lock_project(item)?;
+        if project
+            .path
+            .as_deref()
+            .is_some_and(|opened| canonical_key(opened) == key)
+        {
+            remember(app, &path, project_file_kind(file));
+            return project.summary();
         }
     }
     // Standalone CSV commands reject .tablune, but also protect unusual extensions.
@@ -678,18 +730,7 @@ fn project_open_internal(
     let summary = project.summary()?;
     registry.push(Arc::new(ProjectHandle::new(project)));
     drop(registry);
-    remember(
-        app,
-        &path,
-        if Path::new(&path)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("tlcanvas"))
-        {
-            "canvas"
-        } else {
-            "project"
-        },
-    );
+    remember(app, &path, project_file_kind(file));
     Ok(summary)
 }
 #[tauri::command]
@@ -737,28 +778,20 @@ fn project_save_internal(
         .try_lock()
         .map_err(|_| "A save is already in progress for this project")?;
     let snapshot = lock_project(&handle)?.prepare_save()?;
-    if snapshot.data.standalone_canvas
-        != destination
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("tlcanvas"))
-    {
+    if !project_extension_matches(&snapshot.data, &destination) {
         return Err("File extension does not match its document type".into());
     }
-    // Compression and disk I/O do not hold the project or table edit locks.
-    archive::write(&destination, &snapshot.data)?;
+    // File I/O does not hold the project or table edit locks.
+    if snapshot.data.standalone_notebook {
+        write_bytes_atomic(
+            &destination,
+            &notebook::encode(snapshot.data.notebooks[0].content()?)?,
+        )?;
+    } else {
+        archive::write(&destination, &snapshot.data)?;
+    }
     let summary = lock_project(&handle)?.finish_save(destination, snapshot)?;
-    remember(
-        app,
-        &path,
-        if Path::new(&path)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("tlcanvas"))
-        {
-            "canvas"
-        } else {
-            "project"
-        },
-    );
+    remember(app, &path, project_file_kind(Path::new(&path)));
     if let Err(e) = write_recovery(app, state) {
         report_nonfatal("project recovery after save", &e);
     }
@@ -771,6 +804,25 @@ fn project_save_internal(
     rename_all_fields = "camelCase"
 )]
 pub enum ProjectAction {
+    NewNotebook {
+        folder_id: Option<String>,
+    },
+    ImportNotebook {
+        path: PathBuf,
+        folder_id: Option<String>,
+    },
+    UpdateNotebook {
+        notebook_id: String,
+        content: serde_json::Value,
+        expected_revision: u64,
+    },
+    RenameNotebook {
+        notebook_id: String,
+        name: String,
+    },
+    DeleteNotebook {
+        notebook_id: String,
+    },
     NewCanvas {
         name: String,
         folder_id: Option<String>,
@@ -864,7 +916,16 @@ pub async fn project_action(
     action: ProjectAction,
 ) -> Result<ProjectSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        apply_action(&app.state::<WorkspaceState>(), project_id, action)
+        let deleted = match &action {
+            ProjectAction::DeleteNotebook { notebook_id } => Some(notebook_id.clone()),
+            _ => None,
+        };
+        let summary = apply_action(&app.state::<WorkspaceState>(), project_id, action)?;
+        if let Some(id) = deleted {
+            app.state::<crate::notebook_kernel::Kernels>()
+                .close_notebook(project_id, &id);
+        }
+        Ok(summary)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -877,7 +938,61 @@ fn apply_action(
 ) -> Result<ProjectSummary, String> {
     let handle = handle(state, project_id)?;
     let mut p = lock_project(&handle)?;
+    if p.data.standalone_notebook && !matches!(action, ProjectAction::UpdateNotebook { .. }) {
+        return Err("Esta acción requiere un proyecto .tablune".into());
+    }
     match action {
+        ProjectAction::NewNotebook { folder_id } => {
+            p.add_notebook("Cuaderno sin título", notebook::empty(), folder_id)?;
+        }
+        ProjectAction::ImportNotebook { path, folder_id } => {
+            p.add_notebook(&notebook::title(&path)?, notebook::read(&path)?, folder_id)?;
+        }
+        ProjectAction::UpdateNotebook {
+            notebook_id,
+            content,
+            expected_revision,
+        } => {
+            notebook::encode(&content)?;
+            let doc = p
+                .data
+                .notebooks
+                .iter_mut()
+                .find(|doc| doc.summary.id == notebook_id)
+                .ok_or("No se encontró el cuaderno")?;
+            if doc.summary.revision != expected_revision {
+                return Err("El cuaderno cambió antes de aplicar la edición".into());
+            }
+            if doc.content()? != &content {
+                doc.content = Some(Arc::new(content));
+                doc.summary.revision += 1;
+            }
+        }
+        ProjectAction::RenameNotebook {
+            notebook_id,
+            name: title,
+        } => {
+            let title = tree::folder_name(&title)?;
+            if p.data
+                .notebooks
+                .iter()
+                .any(|doc| doc.summary.id != notebook_id && doc.summary.name == title)
+            {
+                return Err("Ya existe un cuaderno con ese nombre".into());
+            }
+            let doc = p
+                .data
+                .notebooks
+                .iter_mut()
+                .find(|doc| doc.summary.id == notebook_id)
+                .ok_or("No se encontró el cuaderno")?;
+            doc.summary.name = title;
+        }
+        ProjectAction::DeleteNotebook { notebook_id } => {
+            notebook::find(&p.data, &notebook_id)?;
+            p.data.notebooks.retain(|doc| doc.summary.id != notebook_id);
+            p.data.organization.item_folders.remove(&notebook_id);
+        }
         ProjectAction::CreateFolder { name, parent_id } => {
             let name = tree::folder_name(&name)?;
             p.change_organization(|org| {
@@ -1273,7 +1388,16 @@ pub fn project_close(
         return Err("Save or discard this project before closing".into());
     }
     let closing = lock_project(&registry[i])?;
-    if app.state::<crate::python_macros::jobs::PythonJobs>().has_active(Some(project_id), None)? {
+    if app
+        .state::<crate::notebook_kernel::Kernels>()
+        .is_running(Some(project_id))?
+    {
+        return Err("Interrumpe la ejecución del cuaderno antes de cerrar".into());
+    }
+    if app
+        .state::<crate::python_macros::jobs::PythonJobs>()
+        .has_active(Some(project_id), None)?
+    {
         return Err("Cancel this project’s jobs in Python jobs before closing".into());
     }
     if closing.calculation.running {
@@ -1290,6 +1414,8 @@ pub fn project_close(
         items.insert(index, removed);
         return Err(error);
     }
+    app.state::<crate::notebook_kernel::Kernels>()
+        .close_project(project_id);
     Ok(())
 }
 #[tauri::command]
@@ -1383,9 +1509,45 @@ pub fn recent_remove(app: AppHandle, path: String) -> Result<(), String> {
 #[derive(Serialize, Deserialize)]
 pub(super) struct RecoveryProject {
     data: ProjectData,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    notebook_contents: HashMap<String, Arc<serde_json::Value>>,
     rows: Vec<Vec<Vec<String>>>,
     path: Option<PathBuf>,
 }
+impl RecoveryProject {
+    fn new(mut data: ProjectData, path: Option<PathBuf>) -> Self {
+        let rows = std::mem::take(&mut data.rows);
+        let notebook_contents = data
+            .notebooks
+            .iter_mut()
+            .filter_map(|doc| {
+                doc.content
+                    .take()
+                    .map(|content| (doc.summary.id.clone(), content))
+            })
+            .collect();
+        Self {
+            data,
+            rows,
+            path,
+            notebook_contents,
+        }
+    }
+
+    fn hydrate(&mut self) -> Result<(), String> {
+        self.data.rows = std::mem::take(&mut self.rows);
+        for doc in &mut self.data.notebooks {
+            let content = self
+                .notebook_contents
+                .remove(&doc.summary.id)
+                .ok_or("Falta contenido de cuaderno en la recuperación")?;
+            notebook::encode(&content)?;
+            doc.content = Some(content);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct RecoveryProjects {
     version: u8,
@@ -1413,13 +1575,10 @@ pub(super) fn write_recovery(app: &AppHandle, state: &WorkspaceState) -> Result<
         if p.signature_with(&sessions)? == p.saved_signature {
             continue;
         }
-        let mut data = p.snapshot_with(&sessions);
-        let rows = std::mem::take(&mut data.rows);
-        projects.push(RecoveryProject {
-            data,
-            rows,
-            path: p.path.clone(),
-        });
+        projects.push(RecoveryProject::new(
+            p.snapshot_with(&sessions),
+            p.path.clone(),
+        ));
     }
     let path = recovery_path(app)?;
     write_recovery_assets(&path, &projects)?;
@@ -1501,7 +1660,7 @@ pub(super) fn read_recovery(app: &AppHandle) -> Result<Vec<RecoveryProject>, Str
         return Err("Unsupported project recovery version".into());
     }
     for p in &mut payload.projects {
-        p.data.rows = std::mem::take(&mut p.rows);
+        p.hydrate()?;
         read_recovery_assets(&path, &mut p.data)?;
         archive::validate(&p.data)?;
     }
@@ -1846,26 +2005,21 @@ mod tests {
         assert_eq!(read.version, 9);
         assert_eq!(read.organization, summary.organization);
         assert_eq!(read.rows, fixture().rows);
-        let mut data = p.snapshot_with(
+        let data = p.snapshot_with(
             &p.tables
                 .iter()
                 .map(lock_document)
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap(),
         );
-        let rows = std::mem::take(&mut data.rows);
         let payload = RecoveryProjects {
             version: 6,
-            projects: vec![RecoveryProject {
-                data,
-                rows,
-                path: None,
-            }],
+            projects: vec![RecoveryProject::new(data, None)],
         };
         let decoded: RecoveryProjects =
             serde_json::from_slice(&serde_json::to_vec(&payload).unwrap()).unwrap();
         let mut recovered = decoded.projects.into_iter().next().unwrap();
-        recovered.data.rows = recovered.rows;
+        recovered.hydrate().unwrap();
         let mut restored = ProjectSession::from_data(recovered.data, None, true).unwrap();
         assert!(!restored.begin_calculation(false).unwrap());
         assert_eq!(
@@ -2225,9 +2379,63 @@ mod tests {
         );
         fs::remove_dir_all(directory).unwrap();
     }
+    #[test]
+    fn project_notebooks_round_trip_by_id_and_reject_stale_updates() {
+        let state = WorkspaceState::default();
+        let project = project_new_internal(&state, "Análisis".into(), None).unwrap();
+        let project_id = project.project_id;
+        let project = apply_action(
+            &state,
+            project_id,
+            ProjectAction::CreateFolder {
+                name: "Trabajo".into(),
+                parent_id: None,
+            },
+        )
+        .unwrap();
+        let folder = project.organization.folders[0].id.clone();
+        let project = apply_action(
+            &state,
+            project_id,
+            ProjectAction::NewNotebook {
+                folder_id: Some(folder.clone()),
+            },
+        )
+        .unwrap();
+        let notebook_id = project.notebooks[0].id.clone();
+        let handle = handle(&state, project_id).unwrap();
+        let mut content = notebook::find(&lock_project(&handle).unwrap().data, &notebook_id)
+            .unwrap()
+            .content()
+            .unwrap()
+            .clone();
+        content["cells"][0]["source"] = serde_json::json!("6 * 7");
+        let edit = || ProjectAction::UpdateNotebook {
+            notebook_id: notebook_id.clone(),
+            content: content.clone(),
+            expected_revision: 0,
+        };
+        assert!(apply_action(&state, project_id, edit()).unwrap().dirty);
+        assert!(apply_action(&state, project_id, edit()).is_err());
+
+        let path = temporary_path();
+        lock_project(&handle)
+            .unwrap()
+            .save_to(path.clone())
+            .unwrap();
+        let saved = archive::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(saved.version, 10);
+        assert_eq!(saved.organization.item_folders[&notebook_id], folder);
+        assert_eq!(saved.notebooks[0].summary.revision, 1);
+        assert_eq!(saved.notebooks[0].content().unwrap(), &content);
+    }
+
     fn fixture() -> ProjectData {
         ProjectData {
             standalone_canvas: false,
+            standalone_notebook: false,
+            notebooks: Vec::new(),
             canvases: Vec::new(),
             organization: ProjectOrganization::default(),
             markdown: Vec::new(),
@@ -2326,7 +2534,7 @@ mod tests {
             .map(lock_document)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let mut snapshot = restored.snapshot_with(&sessions);
+        let snapshot = restored.snapshot_with(&sessions);
         assert_eq!(snapshot.assets.len(), 1);
         assert!(
             snapshot.tables[1]
@@ -2335,18 +2543,13 @@ mod tests {
                 .values()
                 .any(|m| m.image.is_some())
         );
-        let rows = std::mem::take(&mut snapshot.rows);
-        let recovery = RecoveryProject {
-            data: snapshot,
-            rows,
-            path: None,
-        };
+        let recovery = RecoveryProject::new(snapshot, None);
         write_recovery_assets(&path, std::slice::from_ref(&recovery)).unwrap();
         let json = serde_json::to_vec(&recovery).unwrap();
         let mut loaded: RecoveryProject = serde_json::from_slice(&json).unwrap();
         assert!(loaded.data.assets.values().all(|a| a.bytes.is_empty()));
         read_recovery_assets(&path, &mut loaded.data).unwrap();
-        loaded.data.rows = loaded.rows;
+        loaded.hydrate().unwrap();
         archive::validate(&loaded.data).unwrap();
         let id = loaded.data.assets.keys().next().unwrap().clone();
         fs::remove_file(path.with_file_name("projects-recovery-assets").join(id)).unwrap();
@@ -2599,20 +2802,15 @@ mod tests {
             .map(lock_document)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let mut data = p.snapshot_with(&sessions);
-        let rows = std::mem::take(&mut data.rows);
+        let data = p.snapshot_with(&sessions);
         let encoded = serde_json::to_vec(&RecoveryProjects {
             version: 1,
-            projects: vec![RecoveryProject {
-                data,
-                rows,
-                path: None,
-            }],
+            projects: vec![RecoveryProject::new(data, None)],
         })
         .unwrap();
         let mut payload: RecoveryProjects = serde_json::from_slice(&encoded).unwrap();
         let mut entry = payload.projects.remove(0);
-        entry.data.rows = entry.rows;
+        entry.hydrate().unwrap();
         let restored = ProjectSession::from_data(entry.data, None, true).unwrap();
         let summary = restored.summary().unwrap();
         assert!(summary.dirty);
@@ -3113,17 +3311,11 @@ mod tests {
             .map(lock_document)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let mut data = p.snapshot_with(&sessions);
+        let data = p.snapshot_with(&sessions);
         drop(sessions);
-        let rows = std::mem::take(&mut data.rows);
-        let encoded = serde_json::to_vec(&RecoveryProject {
-            data,
-            rows,
-            path: None,
-        })
-        .unwrap();
+        let encoded = serde_json::to_vec(&RecoveryProject::new(data, None)).unwrap();
         let mut recovered: RecoveryProject = serde_json::from_slice(&encoded).unwrap();
-        recovered.data.rows = recovered.rows;
+        recovered.hydrate().unwrap();
         let mut restored = ProjectSession::from_data(recovered.data, None, true).unwrap();
         assert!(!restored.begin_calculation(false).unwrap());
         assert_eq!(restored.data.functions.draft, "def unsaved(): return 7");

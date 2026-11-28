@@ -16,6 +16,20 @@ import type {
   WorkspaceSummary,
 } from "./types";
 
+export const newNotebook = () => invoke<import("./types").ProjectSummary>("notebook_new");
+export const readNotebook = (projectId: number, notebookId: string) =>
+  invoke<import("./notebookModel").NotebookContent>("notebook_read", { projectId, notebookId });
+export const exportNotebook = (projectId: number, notebookId: string, path: string) =>
+  invoke<void>("notebook_export", { projectId, notebookId, path });
+export const runNotebookCell = (projectId: number, notebookId: string, cellId: string, runId: string, interpreter: string | null) =>
+  invoke<import("./notebookModel").NotebookExecution>("notebook_run", { projectId, notebookId, cellId, runId, interpreter });
+export const interruptNotebook = (projectId: number, notebookId: string) =>
+  invoke<void>("notebook_interrupt", { projectId, notebookId });
+export const notebookRunning = (projectId: number | null) =>
+  invoke<boolean>("notebook_running", { projectId });
+export const restartNotebook = (projectId: number, notebookId: string) =>
+  invoke<void>("notebook_restart", { projectId, notebookId });
+
 export const getWorkspaceSummary = () =>
   invoke<WorkspaceSummary>("workspace_summary");
 export const reorderWorkspace = (documentIds: DocumentId[]) =>

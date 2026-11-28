@@ -36,6 +36,7 @@ pub(super) fn item_ids(data: &ProjectData) -> impl Iterator<Item = &String> {
         .chain(data.scripts.iter().map(|s| &s.id))
         .chain(data.canvases.iter().map(|c| &c.id))
         .chain(data.markdown.iter().map(|d| &d.id))
+        .chain(data.notebooks.iter().map(|doc| &doc.summary.id))
 }
 
 pub(super) fn validate(org: &ProjectOrganization, data: &ProjectData) -> Result<(), String> {

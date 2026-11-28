@@ -92,11 +92,11 @@ def create_server(roots, enable_edit=False, bridge_file=None):
 
     @server.tool(annotations=readonly)
     def read_document(path: str, document_id: str,
-                      kind: Literal['markdown', 'script', 'canvas', 'functions_draft', 'functions_applied'] = 'markdown',
-                      offset: Annotated[int, Field(ge=0, le=16777216)] = 0,
+                      kind: Literal['markdown', 'script', 'canvas', 'notebook', 'functions_draft', 'functions_applied'] = 'markdown',
+                      offset: Annotated[int, Field(ge=0, le=33554432)] = 0,
                       limit: Annotated[int, Field(ge=1, le=20000)] = 12000,
                       expected_snapshot: str | None = None) -> dict[str, Any]:
-        """Read a paginated Markdown, Python or canvas JSON source; never execute it.
+        """Read a paginated Markdown, Python, canvas JSON or Jupyter notebook source; never execute it.
 
         For Functions use document_id='functions' and the draft/applied kind.
         Offsets count Unicode code points. Follow nextOffset to read the entire document.
@@ -111,7 +111,7 @@ def create_server(roots, enable_edit=False, bridge_file=None):
                        expected_snapshot: str | None = None) -> dict[str, Any]:
         """Search literal text in table sources/caches, Markdown and scripts, with cell/line evidence.
 
-        Case-insensitive; paginate via nextOffset. Does not search images, canvases or Functions.
+        Case-insensitive; paginate via nextOffset. Does not search images, canvases, notebooks or Functions.
         """
         return call('search_project', path=path, query=query, offset=offset, limit=limit,
                     expected_snapshot=expected_snapshot)

@@ -593,7 +593,7 @@ fn execute(app: &AppHandle, request: &Request) -> Result<Execution, String> {
         let mut items = Vec::new();
         for handle in registry(&state)?.clone() {
             let p = lock_project(&handle)?;
-            if p.path.is_none() || p.data.standalone_canvas {
+            if p.path.is_none() || p.data.standalone_canvas || p.data.standalone_notebook {
                 continue;
             }
             items.push(json!({"source":source(&p, &request.instance_id)?,
@@ -656,6 +656,8 @@ mod tests {
         note.content = "# Original\nMéxico 🦀\n".into();
         let data = ProjectData {
             standalone_canvas: false,
+            standalone_notebook: false,
+            notebooks: Vec::new(),
             canvases: vec![],
             organization: Default::default(),
             markdown: vec![note],

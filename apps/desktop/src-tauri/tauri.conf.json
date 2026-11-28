@@ -31,7 +31,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "resources": ["python/tablune_runner.py", "python/tablune_calculator.py"],
+    "resources": ["python/tablune_runner.py", "python/tablune_calculator.py", "python/tablune_notebook.py"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

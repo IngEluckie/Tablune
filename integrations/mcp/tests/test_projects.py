@@ -42,6 +42,9 @@ def make_project(path, version=9, rows=None, cells=None, extra=None):
                                     'itemFolders': {'table-1': 'folder-1'}}
     if version >= 7:
         manifest['canvases'] = [{'id': 'canvas-1', 'name': 'Mapa'}]
+    if version >= 10:
+        manifest['notebooks'] = [{'id': 'notebook-1', 'name': 'Análisis', 'revision': 1}]
+        manifest['organization']['itemFolders']['notebook-1'] = 'folder-1'
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('manifest.json', json.dumps(manifest))
         z.writestr('tables/table-1.json', json.dumps(rows if version == 1 else {
@@ -55,6 +58,14 @@ def make_project(path, version=9, rows=None, cells=None, extra=None):
             z.writestr('scripts/script-1.py', "from pathlib import Path\nPath('EXECUTED').write_text('bad')\n# pendiente\n")
         if version >= 7:
             z.writestr('canvases/canvas-1.json', '{"nodes":[],"edges":[]}')
+        if version >= 10:
+            z.writestr('notebooks/notebook-1.ipynb', json.dumps({
+                'nbformat': 4, 'nbformat_minor': 5, 'metadata': {},
+                'cells': [{'id': 'python', 'cell_type': 'code', 'metadata': {}, 'source': '6 * 7',
+                           'execution_count': 1, 'outputs': [
+                               {'output_type': 'execute_result', 'data': {'text/plain': '42'},
+                                'metadata': {}, 'execution_count': 1}]}],
+            }))
         for name, value in (extra or {}).items():
             z.writestr(name, value)
     return path
@@ -69,7 +80,7 @@ class ProjectTests(unittest.TestCase):
         self.service = Projects([self.root])
 
     def test_all_supported_versions(self):
-        for version in range(1, 10):
+        for version in range(1, 11):
             with self.subTest(version=version):
                 path = make_project(self.root / f'v{version}.tablune', version)
                 result = self.service.inspect_project(str(path))
@@ -78,6 +89,15 @@ class ProjectTests(unittest.TestCase):
                 if version == 1:
                     result = self.service.read_table(str(path), 'table-1', 'B4')
                     self.assertEqual(result['rows'][0]['cells'][0]['kind'], 'text')
+
+    def test_format_ten_exposes_saved_notebook_source(self):
+        path = str(make_project(self.root / 'analysis.tablune', 10))
+        contents = self.service.inspect_project(path)
+        notebook, = [item for item in contents['items'] if item['kind'] == 'notebook']
+        self.assertEqual(notebook['folder'], 'Trabajo')
+        result = self.service.read_document(path, notebook['id'], kind='notebook')
+        cell, = json.loads(result['content'])['cells']
+        self.assertEqual(cell['outputs'][0]['data']['text/plain'], '42')
 
     def test_catalog_pagination_and_broken_file(self):
         (self.root / 'broken.tablune').write_bytes(b'bad zip')
@@ -228,7 +248,7 @@ class ProjectTests(unittest.TestCase):
         with patch('tablune_mcp.archive.MAX_ENTRY', 10):
             with self.assertRaisesRegex(ProjectError, 'limits'):
                 self.service.inspect_project(str(self.project))
-        file = make_project(self.root / 'future.tablune', version=10)
+        file = make_project(self.root / 'future.tablune', version=11)
         with self.assertRaisesRegex(ProjectError, 'Unsupported'):
             self.service.inspect_project(str(file))
 

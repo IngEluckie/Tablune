@@ -19,7 +19,7 @@ struct StoredTableRef<'a> {
 }
 const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) fn validate(data: &ProjectData) -> Result<(), String> {
-    if !matches!(data.version, 1..=9) {
+    if !matches!(data.version, 1..=super::notebook::FORMAT) {
         return Err(format!("Unsupported .tablune version {}", data.version));
     }
     if data.standalone_canvas
@@ -27,12 +27,27 @@ pub(super) fn validate(data: &ProjectData) -> Result<(), String> {
             || !data.tables.is_empty()
             || !data.scripts.is_empty()
             || !data.markdown.is_empty()
+            || !data.notebooks.is_empty()
             || !data.organization.folders.is_empty()
             || !data.organization.item_folders.is_empty()
             || !data.functions.draft.is_empty()
             || !data.functions.applied.is_empty())
     {
         return Err("Invalid standalone canvas document".into());
+    }
+    if data.standalone_notebook
+        && (data.notebooks.len() != 1
+            || !data.canvases.is_empty()
+            || !data.tables.is_empty()
+            || !data.scripts.is_empty()
+            || !data.markdown.is_empty()
+            || !data.assets.is_empty()
+            || !data.organization.folders.is_empty()
+            || !data.organization.item_folders.is_empty()
+            || !data.functions.draft.is_empty()
+            || !data.functions.applied.is_empty())
+    {
+        return Err("Invalid standalone notebook document".into());
     }
     if data.functions.draft.len() > 1024 * 1024 || data.functions.applied.len() > 1024 * 1024 {
         return Err("Functions code exceeds 1 MiB".into());
@@ -51,6 +66,7 @@ pub(super) fn validate(data: &ProjectData) -> Result<(), String> {
         .chain(data.scripts.iter().map(|s| &s.id))
         .chain(data.canvases.iter().map(|c| &c.id))
         .chain(data.markdown.iter().map(|d| &d.id))
+        .chain(data.notebooks.iter().map(|doc| &doc.summary.id))
     {
         if id.is_empty()
             || id.len() > 120
@@ -78,6 +94,14 @@ pub(super) fn validate(data: &ProjectData) -> Result<(), String> {
         }
         super::name(&canvas.name)?;
         super::canvas::validate(&canvas.content, &data.assets)?;
+    }
+    let mut notebook_names = HashSet::new();
+    for doc in &data.notebooks {
+        if data.version < super::notebook::FORMAT || !notebook_names.insert(&doc.summary.name) {
+            return Err("Invalid notebook archive version or duplicate name".into());
+        }
+        super::tree::folder_name(&doc.summary.name)?;
+        super::notebook::validate(doc.content()?)?;
     }
     let mut names = HashSet::new();
     for t in &data.tables {
@@ -194,8 +218,16 @@ pub(super) fn read(path: &Path) -> Result<ProjectData, String> {
     let mut data: ProjectData =
         serde_json::from_slice(&entry(&mut zip, "manifest.json", 16 * 1024 * 1024)?)
             .map_err(|e| e.to_string())?;
-    if !matches!(data.version, 1..=9) {
+    if !matches!(data.version, 1..=super::notebook::FORMAT) {
         return Err(format!("Unsupported .tablune version {}", data.version));
+    }
+    for doc in &mut data.notebooks {
+        let bytes = entry(
+            &mut zip,
+            &format!("notebooks/{}.ipynb", doc.summary.id),
+            super::notebook::MAX_BYTES,
+        )?;
+        doc.content = Some(std::sync::Arc::new(super::notebook::parse(&bytes)?));
     }
     for canvas in &mut data.canvases {
         canvas.content = serde_json::from_slice(&entry(
@@ -289,12 +321,18 @@ pub(super) fn write(path: &Path, data: &ProjectData) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let mut manifest = ProjectData {
             standalone_canvas: data.standalone_canvas,
+            standalone_notebook: false,
+            notebooks: data.notebooks.clone(),
             canvases: data.canvases.clone(),
             organization: data.organization.clone(),
             markdown: data.markdown.clone(),
             assets: data.assets.clone(),
             functions: data.functions.clone(),
-            version: 9,
+            version: if data.notebooks.is_empty() {
+                9
+            } else {
+                super::notebook::FORMAT
+            },
             id: data.id.clone(),
             name: data.name.clone(),
             tables: data.tables.clone(),
@@ -351,6 +389,12 @@ pub(super) fn write(path: &Path, data: &ProjectData) -> Result<(), String> {
             zip.start_file(format!("canvases/{}.json", canvas.id), options)
                 .map_err(|e| e.to_string())?;
             serde_json::to_writer(&mut zip, &canvas.content).map_err(|e| e.to_string())?;
+        }
+        for doc in &data.notebooks {
+            zip.start_file(format!("notebooks/{}.ipynb", doc.summary.id), options)
+                .map_err(|error| error.to_string())?;
+            zip.write_all(&super::notebook::encode(doc.content()?)?)
+                .map_err(|error| error.to_string())?;
         }
         for doc in &data.markdown {
             zip.start_file(format!("documents/{}.md", doc.id), options)

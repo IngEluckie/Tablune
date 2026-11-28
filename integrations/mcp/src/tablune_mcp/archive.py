@@ -151,12 +151,12 @@ class Archive:
                         "Uncompressed project exceeds connector limits (64 MiB/entry, 128 MiB total).")
             self.manifest = object_value(self.json('manifest.json', MAX_MANIFEST), 'manifest')
             version = self.manifest.get('version')
-            require(type(version) is int and 1 <= version <= 9,
-                    "Unsupported .tablune format. This connector reads versions 1–9.")
+            require(type(version) is int and 1 <= version <= 10,
+                    "Unsupported .tablune format. This connector reads versions 1–10.")
             identifier(self.manifest.get('id'))
             require(isinstance(self.manifest.get('name'), str), "Missing project name.")
             ids = {self.manifest['id']}
-            for kind in ('tables', 'markdown', 'scripts', 'canvases'):
+            for kind in ('tables', 'markdown', 'scripts', 'canvases', 'notebooks'):
                 records = self.manifest.get(kind, [])
                 require(isinstance(records, list), f"Invalid {kind} inventory.")
                 for record in records:
@@ -276,7 +276,8 @@ class Archive:
             'markdown': ('documents', 'md', 'markdown'),
             'script': ('scripts', 'py', 'python'),
             'canvas': ('canvases', 'json', 'json'),
+            'notebook': ('notebooks', 'ipynb', 'json'),
         }.get(kind, ('', '', ''))
         require(bool(directory), "Unsupported document kind.")
-        record = self.record({'markdown': 'markdown', 'script': 'scripts', 'canvas': 'canvases'}[kind], item_id)
-        return record, self.read(f'{directory}/{item_id}.{extension}', 16 * 1024 * 1024), mime
+        record = self.record({'markdown': 'markdown', 'script': 'scripts', 'canvas': 'canvases', 'notebook': 'notebooks'}[kind], item_id)
+        return record, self.read(f'{directory}/{item_id}.{extension}', (32 if kind == 'notebook' else 16) * 1024 * 1024), mime

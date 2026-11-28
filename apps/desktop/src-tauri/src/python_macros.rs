@@ -265,6 +265,10 @@ fn resolve_interpreter(app: &AppHandle) -> Result<InterpreterInfo, String> {
         .unwrap_or_else(|| "Python 3.10 or later was not found".to_string()))
 }
 
+pub(crate) fn notebook_interpreter(app: &AppHandle) -> Result<String, String> {
+    Ok(resolve_interpreter(app)?.path)
+}
+
 #[tauri::command]
 pub fn python_status(app: AppHandle) -> PythonStatus {
     match resolve_interpreter(&app) {

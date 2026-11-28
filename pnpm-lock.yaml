@@ -46,6 +46,9 @@ importers:
       '@tauri-apps/plugin-dialog':
         specifier: 2.7.1
         version: 2.7.1
+      mdast-util-from-markdown:
+        specifier: 2.1.0
+        version: 2.1.0
       react:
         specifier: 19.2.7
         version: 19.2.7

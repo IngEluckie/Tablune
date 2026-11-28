@@ -138,7 +138,7 @@ class Projects:
 
     def server_info(self):
         return {'name': 'Tablune Sheets', 'connectorVersion': __version__, 'readOnly': True,
-                'roots': [str(p) for p in self.access.roots], 'supportedFormats': list(range(1, 10)),
+                'roots': [str(p) for p in self.access.roots], 'supportedFormats': list(range(1, 11)),
                 'source': 'saved_file', 'includesUnsavedChanges': False,
                 'calculatesFormulas': False, 'executesScripts': False,
                 'limits': {'archiveMiB': 128, 'entryMiB': 64, 'tableCells': 2_000_000,
@@ -156,7 +156,7 @@ class Projects:
                 with Archive(self.access, str(path)) as archive:
                     results.append({**archive.source(), 'counts': {
                         key: len(archive.manifest.get(key, []))
-                        for key in ('tables', 'markdown', 'scripts', 'canvases')}})
+                        for key in ('tables', 'markdown', 'scripts', 'canvases', 'notebooks')}})
             except ProjectError as error:
                 results.append({'path': str(path), 'error': str(error)})
         return bounded({'projects': results, 'totalFiles': len(paths),
@@ -182,11 +182,11 @@ class Projects:
         integer(offset, 0, 20_000, 'offset')
         integer(limit, 1, 50, 'limit')
         with Archive(self.access, path, expected_snapshot) as a:
-            all_items = [(kind, record) for kind in ('tables', 'markdown', 'scripts', 'canvases')
+            all_items = [(kind, record) for kind in ('tables', 'markdown', 'scripts', 'canvases', 'notebooks')
                          for record in a.manifest.get(kind, [])]
             items = []
             for kind, record in all_items[offset:offset + limit]:
-                item = {'kind': {'tables': 'table', 'scripts': 'script', 'canvases': 'canvas'}.get(kind, kind),
+                item = {'kind': {'tables': 'table', 'scripts': 'script', 'canvases': 'canvas', 'notebooks': 'notebook'}.get(kind, kind),
                         'id': record['id'], 'name': record['name'],
                         'folder': self.folder_path(a.manifest, record['id'])}
                 if kind == 'tables':
@@ -227,7 +227,7 @@ class Projects:
                             'rows': result, 'mergedRanges': merges})
 
     def read_document(self, path, document_id, kind='markdown', offset=0, limit=12000, expected_snapshot=None):
-        integer(offset, 0, 16 * 1024 * 1024, 'offset')
+        integer(offset, 0, (32 if kind == 'notebook' else 16) * 1024 * 1024, 'offset')
         integer(limit, 1, 20_000, 'limit')
         with Archive(self.access, path, expected_snapshot) as a:
             record, content, language = a.document(kind, document_id)
@@ -275,7 +275,7 @@ class Projects:
             return bounded({'source': a.source(), 'matches': matches,
                             'nextOffset': offset + limit if more else None,
                             'scope': ['table source and cached display', 'Markdown', 'Python scripts'],
-                            'excluded': ['images', 'canvases', 'Functions'],
+                            'excluded': ['images', 'canvases', 'notebooks', 'Functions'],
                             'note': 'Literal case-insensitive search; no code is executed.'})
 
     def profile_table(self, path, table_id, columns=None, start_row=None, end_row=None, expected_snapshot=None):

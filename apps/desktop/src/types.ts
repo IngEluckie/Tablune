@@ -239,6 +239,8 @@ export interface ProjectTableSummary {
 }
 export interface ProjectSummary {
   standaloneCanvas?: boolean;
+  standaloneNotebook?: boolean;
+  notebooks?: import("./notebookModel").NotebookSummary[];
   canvases?: import("./canvasModel").CanvasDocument[];
   organization?: ProjectOrganization;
   markdown?: MarkdownDocument[];
@@ -257,9 +259,14 @@ export interface ProjectFolder { id: string; name: string; parentId: string | nu
 export interface ProjectOrganization { folders: ProjectFolder[]; itemFolders: Record<string, string>; }
 export interface RecentFile {
   path: string;
-  kind: "csv" | "project" | "markdown" | "canvas";
+  kind: "csv" | "project" | "markdown" | "canvas" | "notebook";
 }
 export type ProjectAction =
+  | { kind: "newNotebook"; folderId?: string | null }
+  | { kind: "importNotebook"; folderId?: string | null; path: string }
+  | { kind: "updateNotebook"; notebookId: string; expectedRevision: number; content: import("./notebookModel").NotebookContent }
+  | { kind: "renameNotebook"; notebookId: string; name: string }
+  | { kind: "deleteNotebook"; notebookId: string }
   | { kind: "newCanvas"; name: string; folderId?: string | null }
   | { kind: "updateCanvas"; canvasId: string; content: import("./canvasModel").CanvasContent; expectedRevision: number }
   | { kind: "renameCanvas"; canvasId: string; name: string }

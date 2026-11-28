@@ -1,6 +1,6 @@
 import type { ProjectSummary } from "./types";
 
-export type ProjectEntryKind = "folder" | "table" | "markdown" | "script" | "canvas";
+export type ProjectEntryKind = "folder" | "table" | "markdown" | "script" | "canvas" | "notebook";
 export interface ProjectEntry { id: string; name: string; kind: ProjectEntryKind; parentId: string | null; }
 // Explorer preferences use stable IDs, never the displayed file names.
 export type ProjectEntryOrder = Record<string, string[]>;
@@ -54,6 +54,7 @@ export function projectEntries(project: ProjectSummary): ProjectEntry[] {
   const parent = (id: string) => organization?.itemFolders[id] ?? null;
   return [
     ...(organization?.folders ?? []).map(f => ({ ...f, kind: "folder" as const })),
+    ...(project.notebooks ?? []).map(doc => ({ id: doc.id, name: doc.name, kind: "notebook" as const, parentId: parent(doc.id) })),
     ...(project.canvases ?? []).map(c => ({id:c.id,name:c.name,kind:"canvas" as const,parentId:parent(c.id)})),
     ...project.tables.map(t => ({ id: t.id, name: t.document.displayName, kind: "table" as const, parentId: parent(t.id) })),
     ...(project.markdown ?? []).map(d => ({ id: d.id, name: d.name, kind: "markdown" as const, parentId: parent(d.id) })),

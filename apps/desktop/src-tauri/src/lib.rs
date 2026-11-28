@@ -7,6 +7,7 @@ use tauri::{Emitter, Manager};
 
 mod formulas;
 mod images;
+mod notebook_kernel;
 mod python_macros;
 mod session;
 use session::projects;
@@ -40,6 +41,7 @@ struct ExitPermission(AtomicBool);
 #[tauri::command]
 fn exit_application(app: tauri::AppHandle) {
     app.state::<python_macros::jobs::PythonJobs>().shutdown();
+    app.state::<notebook_kernel::Kernels>().shutdown();
     let _ = python_macros::python_cancel_macro(app.state::<python_macros::PythonRuntimeState>());
     python_macros::calculation_worker::shutdown();
     app.state::<ExitPermission>()
@@ -54,6 +56,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(ExitPermission::default())
         .manage(session::WorkspaceState::default())
+        .manage(notebook_kernel::Kernels::default())
         .manage(python_macros::PythonRuntimeState::default())
         .manage(python_macros::jobs::PythonJobs::default())
         .manage(projects::bridge::BridgeState::default())
@@ -100,6 +103,13 @@ pub fn run() {
             python_macros::jobs::python_discard_job,
             python_macros::jobs::python_accept_job,
             projects::canvas::canvas_new,
+            projects::notebook::notebook_new,
+            projects::notebook::notebook_read,
+            projects::notebook::notebook_export,
+            notebook_kernel::notebook_run,
+            notebook_kernel::notebook_interrupt,
+            notebook_kernel::notebook_restart,
+            notebook_kernel::notebook_running,
             projects::canvas::canvas_image_import,
             projects::canvas::canvas_image_read,
             projects::canvas::canvas_export,

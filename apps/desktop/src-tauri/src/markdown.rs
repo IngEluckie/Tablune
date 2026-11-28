@@ -504,6 +504,9 @@ fn add(
     if let Some(pid) = project_id {
         let handle = projects::handle(state, pid)?;
         let mut p = projects::lock_project(&handle)?;
+        if p.data.standalone_notebook {
+            return Err("Un cuaderno independiente solo puede contener sus propias celdas".into());
+        }
         s.document.id = new_document(s.document.name.clone())?.id;
         s.document.path = None;
         s.document.dirty = true;

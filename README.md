@@ -11,6 +11,8 @@ The initial release targets macOS for development and validation, while preservi
 
 ## Current scope (0.5)
 
+- Create Jupyter notebooks from Home or inside projects, open and export `.ipynb` files, and run Python cells locally
+
 - Create standalone canvases from Home, save portable `.tlcanvas` files, or keep canvases with linked document cards in projects
 - Wrap text in normal and merged cells with automatic row heights from Formato
 - Merge, merge and center, or unmerge project sheet cells from Formato ([guide](docs/merged-cells.md))
@@ -161,6 +163,32 @@ def precio_final(base, impuesto):
 Use it in a cell as `=precio_final(B2, C2)`. Editing the module saves a draft; only a successful explicit application changes the active functions. `=sum(cells("B2:B10"))` reads a row-major range. Empty cells become `None`, and `00123` remains text. An initial apostrophe forces literal text.
 
 Python 3.10+ and any imported packages must already be installed in the user-selected environment. Projects contain source code, not Python installations or dependencies. Opening a project restores saved results and their pending status without executing Python. Editing formula inputs calculates affected cells automatically; **Recalcular todo** explicitly refreshes all formulas. Saved current results can be viewed and exported without Python installed. Unfinished results remain pending until an edit or explicit recalculation. User functions run with normal interpreter permissions, and the separate process is not a security sandbox. Exporting or transforming a sheet requires current results without formula errors. See [project and formula behavior](docs/projects.md) and [validation](docs/validation-0.5.md).
+
+## Jupyter notebooks
+
+Choose **Nuevo cuaderno Python** on Home or from the project explorer's **＋**
+menu. Open an existing `.ipynb` from **Open…**, or import a copy into a project
+with **Importar .ipynb…**. Use **Exportar .ipynb…** in the explorer to share a
+project notebook with Jupyter.
+
+Add Python or Markdown cells from the notebook toolbar. Run a Python cell with
+**Shift+Enter**, or select **Ejecutar todo** to run the cells in document order
+until the first error. Output appears below the cell, including text, errors,
+and PNG/JPEG figures. For Matplotlib figures, install Matplotlib in the notebook's
+environment and use `%matplotlib inline`. The saved file retains Jupyter metadata
+and additional output formats for other notebook applications.
+
+**Entorno Python…** selects a local Python 3.10+ executable with `ipykernel`
+installed. Installing `ipykernel` in the chosen environment also installs
+`jupyter_client`. Each notebook starts its own session when the first cell runs.
+The working directory starts alongside the saved notebook or project, or in the
+user's home directory for an unsaved file. **Reiniciar kernel** clears variables.
+Tablune saves cells and outputs and reopens them without running Python. Python
+code runs with the permissions of the selected local user.
+
+Projects with notebooks use archive format 10. Projects without notebooks still
+save as format 9. The project explorer can rename or move a notebook without
+changing the notebook's Jupyter contents. Each notebook file is limited to 32 MiB.
 
 ## Markdown documents
 
