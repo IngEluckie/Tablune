@@ -10,6 +10,20 @@ export function projectEntryLabel(entry: ProjectEntry): string {
   const suffix = entry.kind === "table" ? /\.csv$/i : entry.kind === "markdown" ? /\.md$/i : null;
   return (suffix ? entry.name.replace(suffix, "") : entry.name) || entry.name;
 }
+function renameSuffix(entry: ProjectEntry): RegExp | null {
+  return entry.kind === "table" ? /\.csv$/i : entry.kind === "markdown" ? /\.(md|markdown)$/i : entry.kind === "script" ? /\.py$/i : null;
+}
+export function projectEntryRenameLabel(entry: ProjectEntry): string {
+  const suffix = renameSuffix(entry);
+  return suffix ? entry.name.replace(suffix, "") : entry.name;
+}
+export function projectEntryRenamedName(entry: ProjectEntry, value: string): string {
+  const suffix = renameSuffix(entry);
+  const extension = suffix ? entry.name.match(suffix)?.[0] ?? "" : "";
+  const base = (extension && suffix ? value.trim().replace(suffix, "") : value.trim()).trim();
+  if (!base) throw new Error("Escribe un nombre para el elemento");
+  return base + extension;
+}
 export function projectChildren(entries: ProjectEntry[], parentId: string | null, order: ProjectEntryOrder = {}) {
   const key = parentId ?? "";
   const ranks = new Map((Object.hasOwn(order, key) ? order[key] : []).map((id, index) => [id, index]));

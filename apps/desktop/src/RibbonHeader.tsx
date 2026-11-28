@@ -40,6 +40,7 @@ export interface RibbonHeaderProps {
   onZoomChange?: (zoom: number) => void;
   navigation?: ReactNode;
   fileActions?: ReactNode;
+  onPresentCanvas?: () => void;
   tableAvailable?: boolean;
   documentName: string;
   dirty: boolean;
@@ -105,6 +106,7 @@ export default function RibbonHeader({
   onZoomChange,
   navigation,
   fileActions,
+  onPresentCanvas,
   tableAvailable = true,
   documentName = "",
   dirty,
@@ -171,11 +173,6 @@ export default function RibbonHeader({
     setPointerOpen(true);
   };
 
-  const revealActiveMenu = () => {
-    cancelScheduledClose();
-    setPointerOpen(true);
-  };
-
   const schedulePointerClose = () => {
     cancelScheduledClose();
     closeTimer.current = window.setTimeout(() => {
@@ -238,7 +235,7 @@ export default function RibbonHeader({
     <section
       className={`top-region${ribbonOpen ? " ribbon-open" : ""}`}
       data-testid="top-region"
-      onMouseEnter={revealActiveMenu}
+      onMouseEnter={cancelScheduledClose}
       onMouseLeave={schedulePointerClose}
       onFocusCapture={() => setFocusOpen(true)}
       onBlurCapture={handleBlur}
@@ -253,11 +250,6 @@ export default function RibbonHeader({
               className={`header-menu${activeMenu === menu.id ? " active" : ""}`}
               aria-controls="ribbon-panel"
               aria-expanded={ribbonOpen && activeMenu === menu.id}
-              onMouseEnter={() => revealMenu(menu.id)}
-              onFocus={() => {
-                setActiveMenu(menu.id);
-                setFocusOpen(true);
-              }}
               onClick={() => revealMenu(menu.id)}
             >
               {menu.label}
@@ -379,7 +371,7 @@ export default function RibbonHeader({
                 <button onClick={onDeleteColumn} disabled={busy || mutationsLocked}>Delete Column</button>
                 <span className="ribbon-divider" aria-hidden="true" />
                 <button onClick={onToggleExplorer} disabled={mutationsLocked}>Explore</button>
-                <button onClick={onClearView} disabled={mutationsLocked || !hasView}>Clear View</button>
+                <button onClick={onClearView} disabled={mutationsLocked || !hasView} title="Muestra todas las filas en su orden original. No borra datos.">Quitar filtros y ordenación</button>
                 <span className="ribbon-divider" aria-hidden="true" />
                 <button onClick={onPythonMacro} disabled={busy || mutationsLocked}>Python Macro</button>
               </div>
@@ -403,6 +395,7 @@ export default function RibbonHeader({
                 <span className="ribbon-divider" aria-hidden="true" />
                 <label className="ribbon-check"><input type="checkbox" checked={theme === "dark"} onChange={(event) => onThemeChange?.(event.target.checked ? "dark" : "light")} /> Dark mode</label>
                 <span className="ribbon-divider" aria-hidden="true" />
+                {onPresentCanvas && <button type="button" disabled={busy || mutationsLocked} onClick={onPresentCanvas}>Presentar</button>}
                 {tableAvailable && <>
                 <button onClick={onFind}>Find</button>
                 <button onClick={onToggleExplorer} disabled={mutationsLocked}>Data Explorer</button>

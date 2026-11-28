@@ -891,11 +891,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
           command.kind === "deleteColumns"
         ) {
           clearSizing(documentId, "columns");
-        } else if (
-          (command.kind === "setCells" || command.kind === "setSheetCells") &&
-          (document.filtersActive || document.sortCount > 0)
-        ) {
-          clearSizing(documentId, "rows");
         }
       } catch (reason) {
         if (activeDocumentIdRef.current === documentId)
@@ -912,8 +907,10 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
     if (macroOpen) return;
     const documentId = summary.documentId;
     if (!documentId) return;
+    const pending = flushCellEdits();
     setBusy(true);
     try {
+      await pending;
       updateDocument(await setSessionView(documentId, nextView));
       updateTabUi(documentId, (current) => ({
         ...current,

@@ -1,0 +1,456 @@
+<section id="lienzo-presentacion" aria-label="Vista previa del modo Presentación">
+  <div class="lp-editor">
+    <div class="lp-titlebar">
+      <span class="lp-window-buttons" aria-hidden="true"><i></i><i></i><i></i></span>
+      <strong>Tablune Sheets</strong>
+    </div>
+    <div class="lp-nav"><span>⌂ Home</span><span>GenesysMI</span><span>File</span><strong>View</strong></div>
+    <div class="lp-ribbon">
+      <span class="lp-theme"><span aria-hidden="true">□</span> Dark mode</span>
+      <button class="lp-enter cursor-interaction" type="button"><i data-lucide="presentation" aria-hidden="true"></i> Presentar</button>
+    </div>
+    <div class="lp-tab">Presentación campaña póster</div>
+    <div class="lp-tools"><span>Selección</span><span>Mano</span><span>Forma / texto</span><span>Conector</span><span>Imagen…</span></div>
+  </div>
+
+  <div class="lp-stage" aria-label="Mapa de campaña">
+    <div class="lp-map">
+      <header class="lp-map-title">
+        <h2>Campaña de póster en Facebook</h2>
+        <p>Propuesta para Dirección · Diciembre de 2026</p>
+      </header>
+      <div class="lp-diagram">
+        <svg class="lp-edges" aria-hidden="true" width="100%" height="100%">
+          <defs>
+            <marker id="lp-flecha" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+              <path d="M0 0 L7 3.5 L0 7Z" fill="currentColor"></path>
+            </marker>
+          </defs>
+        </svg>
+        <div class="lp-node lp-audience">
+          <span>Público</span><strong>Familias de Michoacán</strong><p>Ropa para las fiestas</p>
+        </div>
+        <div class="lp-node lp-route">
+          <span>Recorrido</span><strong>«Ver productos»</strong><p>De Facebook a la tienda</p>
+        </div>
+        <div class="lp-node lp-goal">
+          <span>Objetivo del póster</span><strong>150 visitas</strong><p>Hasta $5 MXN por visita</p>
+        </div>
+        <div class="lp-node lp-budget">
+          <span>Presupuesto de diciembre</span><strong>$2,000 a $3,000 MXN</strong><p>30% póster · 70% catálogo</p>
+        </div>
+        <div class="lp-node lp-poster">
+          <span>Propuesta de póster</span><strong>Álbum de Nochebuena</strong><p>Camisa nata y vestido granate</p>
+        </div>
+        <div class="lp-node lp-decision">
+          <strong>Decisión de Dirección</strong><p>Elegir el póster y aprobar el monto</p>
+        </div>
+        <div class="lp-node lp-scenarios">
+          <strong>Escenarios para 31 días</strong>
+          <table aria-label="Escenario central en pesos mexicanos">
+            <thead><tr><th scope="col">Total</th><th scope="col">Póster</th><th scope="col">Catálogo</th></tr></thead>
+            <tbody><tr><td>$2,500</td><td>$750</td><td>$1,750</td></tr></tbody>
+          </table>
+        </div>
+        <div class="lp-node lp-calendar">
+          <strong>Calendario propuesto</strong><p>1 dic · Lanzar el póster</p>
+        </div>
+        <div class="lp-node lp-extension">
+          <strong>Extensión opcional</strong><p>1 al 7 de enero</p>
+        </div>
+      </div>
+    </div>
+    <svg class="lp-laser-overlay" aria-hidden="true" width="100%" height="100%">
+      <g class="lp-laser-trail"></g>
+      <circle class="lp-laser-dot" r="4" hidden></circle>
+    </svg>
+  </div>
+
+  <div class="lp-controls" role="group" aria-label="Controles de presentación" hidden>
+    <button type="button" class="cursor-interaction" data-zoom="out" aria-label="Alejar" aria-disabled="true">−</button>
+    <output aria-live="polite" aria-label="Zoom respecto al encuadre inicial">100%</output>
+    <button type="button" class="cursor-interaction" data-zoom="in" aria-label="Acercar">+</button>
+    <button type="button" class="cursor-interaction" data-zoom="fit">Ver todo</button>
+    <button type="button" class="lp-laser cursor-interaction" aria-pressed="false" aria-keyshortcuts="L">
+      <i data-lucide="pointer" aria-hidden="true"></i> Láser <kbd aria-hidden="true">L</kbd>
+    </button>
+    <button type="button" class="lp-exit cursor-interaction"><i data-lucide="minimize" aria-hidden="true"></i> Salir <kbd>Esc</kbd></button>
+  </div>
+</section>
+<style>
+  #lienzo-presentacion {
+    --line: light-dark(#d5dbe4, #3e4654);
+    --ink: light-dark(#242c38, #edf1f6);
+    --chrome: light-dark(#f5f7f9, #252b34);
+    --toolbar: light-dark(#fff, #20252e);
+    --blue: light-dark(#153ba1, #1c3d85);
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    color: var(--ink);
+    background: var(--toolbar);
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  #lienzo-presentacion * { box-sizing: border-box; }
+  #lienzo-presentacion [hidden] { display: none !important; }
+  #lienzo-presentacion :is(.lp-titlebar, .lp-nav, .lp-ribbon, .lp-tab, .lp-tools, .lp-controls) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  #lienzo-presentacion .lp-titlebar { padding: 9px 14px; gap: 16px; background: var(--chrome); }
+  #lienzo-presentacion .lp-window-buttons { display: flex; gap: 6px; }
+  #lienzo-presentacion .lp-window-buttons i { width: 9px; height: 9px; border-radius: 50%; background: #ff615a; }
+  #lienzo-presentacion .lp-window-buttons i:nth-child(2) { background: #f6bf3e; }
+  #lienzo-presentacion .lp-window-buttons i:nth-child(3) { background: #32c65b; }
+  #lienzo-presentacion .lp-nav { gap: clamp(12px, 3vw, 28px); padding: 0 14px; background: var(--blue); color: #fff; }
+  #lienzo-presentacion .lp-nav strong { padding: 10px 8px 7px; border-bottom: 3px solid #7bdfa6; }
+  #lienzo-presentacion .lp-ribbon { min-height: 48px; padding: 5px 14px; gap: 16px; border-bottom: 1px solid var(--line); }
+  #lienzo-presentacion .lp-theme { padding-right: 16px; border-right: 1px solid var(--line); }
+  #lienzo-presentacion button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 5px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    color: var(--ink);
+    background: var(--toolbar);
+    font: inherit;
+    white-space: nowrap;
+  }
+  #lienzo-presentacion button:not([aria-disabled="true"], [aria-pressed="true"]):hover { background: var(--chrome); }
+  #lienzo-presentacion button[aria-disabled="true"] { opacity: .45; }
+  #lienzo-presentacion .lp-enter { color: #fff; border-color: var(--blue); background: var(--blue); font-weight: 600; }
+  #lienzo-presentacion .lp-enter:not(:disabled):hover { background: light-dark(#113185, #2853a7); }
+  #lienzo-presentacion .lp-tab {
+    min-height: 32px;
+    padding: 5px 14px;
+    border-left: 3px solid #3c68e5;
+    border-bottom: 1px solid var(--line);
+    background: var(--chrome);
+    font-weight: 600;
+  }
+  #lienzo-presentacion .lp-tools { padding: 7px 14px; gap: 6px; background: var(--chrome); }
+  #lienzo-presentacion .lp-tools span { padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--toolbar); }
+  #lienzo-presentacion .lp-stage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-top: 1px solid var(--line);
+    padding: clamp(18px, 3.4vw, 36px) clamp(12px, 3vw, 32px);
+    background: #fff;
+    color: #262320;
+  }
+  #lienzo-presentacion[data-presenting] .lp-stage {
+    min-height: 490px;
+    border: 0;
+    padding: clamp(24px, 5vw, 52px) clamp(12px, 3vw, 32px);
+  }
+  #lienzo-presentacion[data-zoomed] .lp-stage { cursor: grab; touch-action: none; user-select: none; }
+  #lienzo-presentacion[data-dragging] .lp-stage { cursor: grabbing; }
+  #lienzo-presentacion[data-laser] .lp-stage { cursor: none; touch-action: none; user-select: none; }
+  #lienzo-presentacion .lp-laser-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  #lienzo-presentacion .lp-laser-dot {
+    fill: #e52438;
+    stroke: #fff;
+    stroke-width: 1;
+    filter: drop-shadow(0 0 2px #86112e);
+  }
+  #lienzo-presentacion .lp-laser-trail line {
+    stroke: #e52438;
+    stroke-width: 4;
+    stroke-linecap: round;
+    animation: lp-laser-fade 1.5s linear both;
+  }
+  @keyframes lp-laser-fade { from { opacity: .85; } to { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    #lienzo-presentacion .lp-laser-trail line { animation-timing-function: step-end; }
+  }
+  #lienzo-presentacion .lp-laser[aria-pressed="true"] {
+    color: light-dark(#8c1e37, #ffb8c3);
+    border-color: light-dark(#da91a0, #a94e61);
+    background: light-dark(#f9e8ec, #4c2432);
+  }
+  #lienzo-presentacion .lp-map { position: relative; width: 100%; max-width: 940px; }
+  #lienzo-presentacion .lp-map-title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    margin-bottom: 19px;
+  }
+  #lienzo-presentacion .lp-map-title h2 { margin: 0; color: #6b263f; font-size: clamp(18px, 2.6vw, 29px); font-weight: 650; }
+  #lienzo-presentacion .lp-map-title p { margin: 0; color: #625950; font-size: 12px; }
+  #lienzo-presentacion .lp-diagram {
+    position: relative;
+    display: grid;
+    grid-template-columns: .92fr .91fr 1.17fr 1.47fr;
+    grid-template-areas: "audience route goal budget" "poster poster decision scenarios" ". . calendar extension";
+    gap: 18px clamp(16px, 2.3vw, 26px);
+  }
+  #lienzo-presentacion .lp-node {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    min-height: 74px;
+    padding: clamp(9px, 1.55vw, 16px);
+    border: 1px solid var(--node-border, #d0c8b8);
+    border-radius: 9px;
+    background: var(--node-bg, #f7f4ec);
+    color: var(--node-ink, #234b43);
+  }
+  #lienzo-presentacion .lp-node > span { font-size: 11px; font-weight: 600; text-transform: uppercase; }
+  #lienzo-presentacion .lp-node > strong { font-size: clamp(13px, 1.8vw, 18px); line-height: 1.2; font-weight: 650; }
+  #lienzo-presentacion .lp-node > p { margin: 0; font-size: 12px; }
+  #lienzo-presentacion .lp-audience { grid-area: audience; --node-bg: #f9edf0; --node-border: #d7adb9; --node-ink: #6b263f; }
+  #lienzo-presentacion .lp-route { grid-area: route; --node-bg: #e8f0e8; --node-border: #a9c6b5; }
+  #lienzo-presentacion .lp-goal { grid-area: goal; --node-bg: #234942; --node-border: #234942; --node-ink: #fff; }
+  #lienzo-presentacion :is(.lp-goal, .lp-budget) > strong { font-size: clamp(15px, 2.2vw, 24px); }
+  #lienzo-presentacion .lp-budget { grid-area: budget; --node-bg: #faf0db; --node-border: #caa874; --node-ink: #694823; }
+  #lienzo-presentacion .lp-poster { grid-area: poster; --node-bg: #f9efdf; --node-border: #ddc5a2; --node-ink: #674a2d; }
+  #lienzo-presentacion .lp-decision { grid-area: decision; --node-bg: #f4e3e8; --node-border: #b9778d; --node-ink: #6b263f; }
+  #lienzo-presentacion .lp-scenarios { grid-area: scenarios; --node-bg: #fdfaf2; --node-border: #cdb586; --node-ink: #694823; }
+  #lienzo-presentacion .lp-calendar { grid-area: calendar; }
+  #lienzo-presentacion .lp-extension { grid-area: extension; }
+  #lienzo-presentacion table { width: 100%; border-spacing: 0; text-align: center; font-size: 11px; }
+  #lienzo-presentacion th { font-weight: 500; }
+  #lienzo-presentacion td { padding: 3px 2px; color: #244c42; background: #e5eddd; font-variant-numeric: tabular-nums; }
+  #lienzo-presentacion .lp-edges { position: absolute; inset: 0; color: #7b7966; pointer-events: none; }
+  #lienzo-presentacion .lp-controls {
+    justify-content: center;
+    gap: 6px;
+    padding: 10px;
+    border-top: 1px solid var(--line);
+    background: var(--toolbar);
+  }
+  #lienzo-presentacion output { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
+  #lienzo-presentacion kbd { color: light-dark(#535f70, #bbc3ce); font-size: 11px; }
+  @media (max-width: 570px) {
+    #lienzo-presentacion .lp-diagram {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-areas: "audience route" "goal budget" "poster scenarios" "decision extension" "calendar .";
+    }
+  }
+  @media (pointer: coarse) {
+    #lienzo-presentacion button { min-width: 44px; min-height: 44px; }
+  }
+</style>
+<script>
+  (() => {
+    const root = document.getElementById("lienzo-presentacion");
+    const editor = root.querySelector(".lp-editor");
+    const enter = root.querySelector(".lp-enter");
+    const exit = root.querySelector(".lp-exit");
+    const controls = root.querySelector(".lp-controls");
+    const stage = root.querySelector(".lp-stage");
+    const map = root.querySelector(".lp-map");
+    const edges = root.querySelector(".lp-edges");
+    const out = root.querySelector('[data-zoom="out"]');
+    const inButton = root.querySelector('[data-zoom="in"]');
+    const fit = root.querySelector('[data-zoom="fit"]');
+    const laser = root.querySelector(".lp-laser");
+    const laserDot = root.querySelector(".lp-laser-dot");
+    const laserTrail = root.querySelector(".lp-laser-trail");
+    const zoomLabel = root.querySelector("output");
+    const svgNamespace = "http://www.w3.org/2000/svg";
+    const base = { scale: 1, x: 0, y: 0 };
+    let view = { ...base };
+    let drag = null;
+    let laserPointer = null;
+    let laserPoint = null;
+
+    const connections = [
+      ["audience", "route"], ["route", "goal"], ["goal", "budget"],
+      ["goal", "decision"], ["budget", "scenarios"], ["poster", "decision"],
+      ["scenarios", "decision"], ["decision", "calendar"], ["scenarios", "extension"]
+    ];
+    const arrows = connections.map(() => {
+      const path = document.createElementNS(svgNamespace, "path");
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "1.5");
+      path.setAttribute("marker-end", "url(#lp-flecha)");
+      edges.append(path);
+      return path;
+    });
+    function drawConnections() {
+      connections.forEach(([from, to], index) => {
+        const a = root.querySelector(".lp-" + from);
+        const b = root.querySelector(".lp-" + to);
+        const aRight = a.offsetLeft + a.offsetWidth;
+        const bRight = b.offsetLeft + b.offsetWidth;
+        const aBottom = a.offsetTop + a.offsetHeight;
+        const aMiddle = a.offsetTop + a.offsetHeight / 2;
+        const bMiddle = b.offsetTop + b.offsetHeight / 2;
+        let path = "";
+        if (a.offsetTop === b.offsetTop && b.offsetLeft - aRight >= 8 && b.offsetLeft - aRight <= 32) {
+          path = `M${aRight} ${aMiddle} L${b.offsetLeft - 2} ${bMiddle}`;
+        } else if (a.offsetTop === b.offsetTop && a.offsetLeft - bRight >= 8 && a.offsetLeft - bRight <= 32) {
+          path = `M${a.offsetLeft} ${aMiddle} L${bRight + 2} ${bMiddle}`;
+        } else if (a.offsetLeft === b.offsetLeft && b.offsetTop - aBottom >= 8 && b.offsetTop - aBottom <= 32) {
+          const x = a.offsetLeft + a.offsetWidth / 2;
+          path = `M${x} ${aBottom} L${x} ${b.offsetTop - 2}`;
+        }
+        arrows[index].setAttribute("d", path);
+      });
+    }
+    function updateView() {
+      const maxX = Math.max(0, (map.offsetWidth * view.scale - stage.clientWidth) / 2);
+      const maxY = Math.max(0, (map.offsetHeight * view.scale - stage.clientHeight) / 2);
+      view.x = Math.max(-maxX, Math.min(maxX, view.x));
+      view.y = Math.max(-maxY, Math.min(maxY, view.y));
+      map.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+      root.toggleAttribute("data-zoomed", view.scale > 1);
+      zoomLabel.value = Math.round(view.scale * 100) + "%";
+      out.setAttribute("aria-disabled", String(view.scale <= 1));
+      inButton.setAttribute("aria-disabled", String(view.scale >= 2.5));
+    }
+    function fitMap() {
+      clearTrail();
+      view = { ...base };
+      updateView();
+    }
+    function zoom(factor) {
+      const scale = Math.max(1, Math.min(2.5, view.scale * factor));
+      if (scale === view.scale) return;
+      clearTrail();
+      const ratio = scale / view.scale;
+      view = scale === 1 ? { ...base } : { scale, x: view.x * ratio, y: view.y * ratio };
+      updateView();
+    }
+    function present(active) {
+      if (!active) setLaser(false);
+      root.toggleAttribute("data-presenting", active);
+      editor.hidden = active;
+      controls.hidden = !active;
+      fitMap();
+      drawConnections();
+      (active ? exit : enter).focus({ preventScroll: true });
+    }
+    function clearTrail() {
+      laserPoint = null;
+      laserTrail.replaceChildren();
+    }
+    function setLaser(active) {
+      if (active && drag) return;
+      root.toggleAttribute("data-laser", active);
+      laser.setAttribute("aria-pressed", String(active));
+      if (active) return;
+      if (laserPointer !== null && stage.hasPointerCapture(laserPointer)) {
+        stage.releasePointerCapture(laserPointer);
+      }
+      laserPointer = null;
+      laserDot.setAttribute("hidden", "");
+      clearTrail();
+    }
+    function moveLaser(event) {
+      if (!root.hasAttribute("data-laser")) return;
+      if (laserPointer !== null && laserPointer !== event.pointerId) return;
+      const drawing = laserPointer === event.pointerId;
+      const rect = stage.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const visible = x >= 0 && y >= 0 && x < rect.width && y < rect.height &&
+        (event.pointerType !== "touch" || drawing);
+      laserDot.toggleAttribute("hidden", !visible);
+      if (!visible) {
+        laserPoint = null;
+        return;
+      }
+      laserDot.setAttribute("cx", String(x));
+      laserDot.setAttribute("cy", String(y));
+      if (!drawing) return;
+      if (laserPoint && (laserPoint.x !== x || laserPoint.y !== y)) {
+        const segment = document.createElementNS(svgNamespace, "line");
+        segment.setAttribute("x1", String(laserPoint.x));
+        segment.setAttribute("y1", String(laserPoint.y));
+        segment.setAttribute("x2", String(x));
+        segment.setAttribute("y2", String(y));
+        segment.addEventListener("animationend", () => segment.remove(), { once: true });
+        laserTrail.append(segment);
+      }
+      laserPoint = { x, y };
+    }
+    function releaseLaser(event) {
+      if (laserPointer !== event.pointerId) return;
+      laserPointer = null;
+      laserPoint = null;
+      if (event.pointerType === "touch" || event.type === "pointercancel") {
+        laserDot.setAttribute("hidden", "");
+      }
+    }
+    const toggleLaser = () => setLaser(!root.hasAttribute("data-laser"));
+
+    enter.addEventListener("click", () => present(true));
+    exit.addEventListener("click", () => present(false));
+    inButton.addEventListener("click", () => zoom(1.25));
+    out.addEventListener("click", () => zoom(1 / 1.25));
+    fit.addEventListener("click", fitMap);
+    laser.addEventListener("click", toggleLaser);
+    root.addEventListener("keydown", event => {
+      if (!root.hasAttribute("data-presenting") || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Escape") present(false);
+      else if (event.key === "+" || event.key === "=") zoom(1.25);
+      else if (event.key === "-") zoom(1 / 1.25);
+      else if (event.key === "0") fitMap();
+      else if (event.key.toLowerCase() === "l" && !event.repeat) toggleLaser();
+      else return;
+      event.preventDefault();
+    });
+    stage.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || drag || laserPointer !== null) return;
+      if (root.hasAttribute("data-laser")) {
+        event.preventDefault();
+        laserPointer = event.pointerId;
+        stage.setPointerCapture(event.pointerId);
+        moveLaser(event);
+        return;
+      }
+      if (view.scale <= 1) return;
+      event.preventDefault();
+      drag = { id: event.pointerId, x: event.clientX - view.x, y: event.clientY - view.y };
+      stage.setPointerCapture(event.pointerId);
+      root.setAttribute("data-dragging", "");
+    });
+    stage.addEventListener("pointerenter", moveLaser);
+    stage.addEventListener("pointerleave", event => {
+      if (laserPointer !== null && laserPointer !== event.pointerId) return;
+      laserDot.setAttribute("hidden", "");
+      laserPoint = null;
+    });
+    stage.addEventListener("pointermove", event => {
+      moveLaser(event);
+      if (!drag || drag.id !== event.pointerId) return;
+      view.x = event.clientX - drag.x;
+      view.y = event.clientY - drag.y;
+      updateView();
+    });
+    stage.addEventListener("pointerup", releaseLaser);
+    stage.addEventListener("pointercancel", releaseLaser);
+    stage.addEventListener("lostpointercapture", event => {
+      releaseLaser(event);
+      if (drag?.id !== event.pointerId) return;
+      drag = null;
+      root.removeAttribute("data-dragging");
+    });
+    drawConnections();
+    new ResizeObserver(() => {
+      drawConnections();
+      clearTrail();
+      if (view.scale > 1) updateView();
+    }).observe(map);
+  })();
+</script>

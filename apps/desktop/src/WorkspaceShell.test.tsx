@@ -47,6 +47,7 @@ vi.mock("./ipc", async (original) => ({
   openProject: vi.fn(),
   saveProject: vi.fn(),
   projectAction: vi.fn(),
+  markdownAction: vi.fn(),
   closeProject: vi.fn(),
   getPythonStatus: vi.fn(),
   exitApplication: vi.fn(),
@@ -116,6 +117,7 @@ beforeEach(() => {
   });
   vi.mocked(ipc.projectAction).mockImplementation(async (id, action) => {
     const p = backend.projects!.find((p) => p.projectId === id)!;
+    if (action.kind === "renameTable") p.tables.find(t => t.id === action.tableId)!.document.displayName = action.name;
     if (action.kind === "newScript" || action.kind === "importScript") {
       p.scripts.push({
         id: `script-${p.scripts.length + 1}`,
@@ -147,6 +149,11 @@ beforeEach(() => {
     }
     return structuredClone(p);
   });
+  vi.mocked(ipc.markdownAction).mockImplementation(async (projectId, documentId, action) => {
+    const doc = backend.projects!.find(p => p.projectId === projectId)!.markdown!.find(d => d.id === documentId)!;
+    if (action.kind === "rename") { doc.name = action.name; doc.revision++; }
+    return structuredClone(doc);
+  });
   vi.mocked(ipc.saveProject).mockImplementation(async (id, path) => {
     const p = backend.projects!.find((p) => p.projectId === id)!;
     p.path = path;
@@ -172,6 +179,50 @@ const scriptProject = (): ProjectSummary => ({
     { id: "clean", name: "Clean.py", code: "def run(rows, context):\n    return rows\n", revision: 0, inputTableId: "sheet-10" },
     { id: "totals", name: "Totals.py", code: "print('totals')", revision: 0, inputTableId: "sheet-20" },
   ],
+});
+describe("Project file renaming", () => {
+  it("shows the Markdown base name in the dialog and preserves its extension and content", async () => {
+    backend.projects = [{ ...project(1), markdown: [{ id: "notes", name: "Untitled.md", content: "# Original", revision: 0, path: null, dirty: false, images: {} }] }];
+    render(<App />);
+    await screen.findByRole("treeitem", { name: "Documento Untitled.md" });
+    fireEvent.click(screen.getByRole("button", { name: "Opciones de Untitled.md" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Renombrar" }));
+    const input = await screen.findByRole("textbox", { name: "Name" }) as HTMLInputElement;
+    expect(input.value).toBe("Untitled");
+    fireEvent.change(input, { target: { value: "Principal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("treeitem", { name: "Documento Principal.md" });
+    expect(ipc.markdownAction).toHaveBeenCalledWith(1, "notes", { kind: "rename", name: "Principal.md" });
+    expect(backend.projects![0].markdown![0]).toMatchObject({ id: "notes", name: "Principal.md", content: "# Original" });
+    expect(screen.getByRole("tab", { name: "Principal.md" })).toBeTruthy();
+  });
+  it("keeps the original CSV extension in dialog and inline renames without closing its editor", async () => {
+    backend.projects = [{ ...project(1), tables: [sheet(10, "Ventas.CSV")] }];
+    render(<App />);
+    await screen.findByRole("treeitem", { name: "Tabla Ventas.CSV" });
+    fireEvent.click(screen.getByRole("button", { name: "Opciones de Ventas.CSV" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Renombrar" }));
+    const dialogInput = await screen.findByRole("textbox", { name: "Name" }) as HTMLInputElement;
+    expect(dialogInput.value).toBe("Ventas");
+    fireEvent.change(dialogInput, { target: { value: "Presupuesto.csv" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const item = await screen.findByRole("treeitem", { name: "Tabla Presupuesto.CSV" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Nuevo elemento" }).hasAttribute("disabled")).toBe(false));
+    const label = item.querySelector(".project-tree-name")!;
+    const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+    fireEvent.click(label, { detail: 1 });
+    now.mockReturnValue(1600);fireEvent.click(label, { detail: 1 });
+    now.mockRestore();
+    const input = screen.getByRole("textbox", { name: "Renombrar Presupuesto" }) as HTMLInputElement;
+    expect(input.value).toBe("Presupuesto");
+    fireEvent.change(input, { target: { value: "Balance" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByRole("treeitem", { name: "Tabla Balance.CSV" });
+    expect(ipc.projectAction).toHaveBeenLastCalledWith(1, { kind: "renameTable", tableId: "sheet-10", name: "Balance.CSV" });
+    expect(screen.getByRole("tab", { name: "Balance.CSV" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("grid-10")).toBeTruthy();
+    expect(backend.projects![0].tables[0].id).toBe("sheet-10");
+  });
 });
 describe("Python editing beside project tables", () => {
   it("opens referenced tables and scripts in tabs, retains the source, and only activates existing tabs", async () => {

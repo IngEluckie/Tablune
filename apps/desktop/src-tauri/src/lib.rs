@@ -56,6 +56,14 @@ pub fn run() {
         .manage(session::WorkspaceState::default())
         .manage(python_macros::PythonRuntimeState::default())
         .manage(python_macros::jobs::PythonJobs::default())
+        .manage(projects::bridge::BridgeState::default())
+        .setup(|app| {
+            // The local connector is optional; failure must not prevent opening documents.
+            if let Err(error) = projects::bridge::start(app.handle()) {
+                eprintln!("Tablune MCP bridge: {error}");
+            }
+            Ok(())
+        })
         .menu(|app| {
             let menu = tauri::menu::Menu::default(app)?;
             // macOS's predefined Quit sends terminate: directly. Route our own
@@ -82,6 +90,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             exit_application,
+            projects::bridge::mcp_execute_request,
+            projects::bridge::mcp_complete_request,
             python_macros::jobs::python_start_project_job,
             python_macros::jobs::python_start_job,
             python_macros::jobs::python_jobs,

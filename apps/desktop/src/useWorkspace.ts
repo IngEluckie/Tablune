@@ -8,6 +8,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import * as ipc from "./ipc";
 import { flushCellEdits, waitForCellEdits } from "./CsvGrid";
 import { SaveCoordinator, type SaveTarget } from "./saveCoordinator";
+import { listenToBridge, type BridgeContext } from "./mcpBridge";
 import type {
   MarkdownDocument,
   MarkdownAction,
@@ -60,6 +61,7 @@ export function useWorkspace() {
   const [recents, setRecents] = useState<RecentFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const bridgeBusy = useRef(false);
   const [ready, setReady] = useState(false);
   const readyRef = useRef(false);
   readyRef.current = ready;
@@ -261,6 +263,29 @@ export function useWorkspace() {
     flushChain.current = run;
     return run;
   }, [updateProject, updateMarkdown]);
+  const bridgeContext = useRef<BridgeContext>(null!);
+  bridgeContext.current = {
+    saves,
+    available: () => readyRef.current && !busy && !bridgeBusy.current && !closingRef.current && closeRequest === null,
+    lock: (projectId, locked) => {
+      bridgeBusy.current = locked;
+      setBusy(locked);
+      if (projectId !== null) {
+        if (locked) savingRef.current.add(projectId); else savingRef.current.delete(projectId);
+      }
+    },
+    flush: targetId => flushDrafts({ targetId }),
+    update: updateProject,
+    report,
+  };
+  useEffect(() => {
+    let alive = true;
+    let dispose: (() => void) | undefined;
+    void listenToBridge(() => bridgeContext.current).then(unlisten => {
+      if (alive) dispose = unlisten; else unlisten();
+    }).catch(report);
+    return () => { alive = false; dispose?.(); };
+  }, [report]);
   const actMarkdown = async (projectId: number | null, id: string | null, action: MarkdownAction) => {
     await flushDrafts();
     const doc = await ipc.markdownAction(projectId, id, action);
@@ -707,6 +732,7 @@ export function useWorkspace() {
   useEffect(() => {
     if (!ready || closingRef.current) return;
     const timer = window.setTimeout(() => {
+      if (bridgeBusy.current) return;
       for (const p of workspaceRef.current.projects ?? []) {
         if (
           p.calculation?.running ||

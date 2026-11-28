@@ -4,6 +4,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./CsvWorkspace";
+import { flushCellEdits } from "./CsvGrid";
 import {
   applySessionEdit,
   closeSession,
@@ -16,9 +17,10 @@ import {
   recoveryAvailable,
   reorderWorkspace,
   saveSession,
+  setSessionView,
   undoSession,
 } from "./ipc";
-import type { DocumentSummary, GridSizingState, GridViewportState, SelectionRange } from "./types";
+import type { DocumentSummary, EditCommand, GridSizingState, GridViewportState, SelectionRange } from "./types";
 
 const nativeWindow = vi.hoisted(() => ({
   closeHandler: null as null | ((event: { preventDefault: () => void }) => Promise<void>),
@@ -82,6 +84,7 @@ vi.mock("./RibbonHeader", () => ({
     onResetCellSizing: () => void;
     onToggleExplorer: () => void;
     onPythonMacro: () => void;
+    onClearView: () => void;
   }) => (
     <header>
       <span data-testid="active-name">{props.documentName}</span>
@@ -93,6 +96,7 @@ vi.mock("./RibbonHeader", () => ({
       <button onClick={props.onResetCellSizing} disabled={!props.hasCustomSizing}>Reset Cell Size</button>
       <button onClick={props.onToggleExplorer} disabled={props.mutationsLocked}>Explore Panel</button>
       <button onClick={props.onPythonMacro} disabled={props.mutationsLocked}>Python Macro</button>
+      <button onClick={props.onClearView}>Quitar filtros y ordenación</button>
     </header>
   ),
 }));
@@ -108,7 +112,7 @@ vi.mock("./CsvGrid", () => ({
     onSelectionChange: (selection: SelectionRange) => void;
     onViewportChange: (viewport: GridViewportState) => void;
     onSizingChange: (sizing: GridSizingState) => void;
-    onApplyEdit: (command: { kind: "insertRows" | "insertColumns"; index: number; count: number }) => Promise<void>;
+    onApplyEdit: (command: EditCommand) => Promise<void>;
   }) => (
     <div
       data-testid="grid"
@@ -126,6 +130,7 @@ vi.mock("./CsvGrid", () => ({
       }}>Set grid state</button>
       <button onClick={() => void props.onApplyEdit({ kind: "insertRows", index: 0, count: 1 })}>Insert rows from grid</button>
       <button onClick={() => void props.onApplyEdit({ kind: "insertColumns", index: 0, count: 1 })}>Insert columns from grid</button>
+      <button onClick={() => void props.onApplyEdit({ kind: "setCells", cells: [{ row: 0, column: 0, value: "Edited" }] })}>Edit cell from grid</button>
     </div>
   ),
   normalizeSelection: () => ({ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }),
@@ -170,6 +175,7 @@ const summary = (
 describe("App multidocument tabs", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(flushCellEdits).mockResolvedValue(undefined);
     nativeWindow.closeHandler = null;
     vi.mocked(recoveryAvailable).mockResolvedValue(false);
     vi.mocked(getWorkspaceSummary).mockResolvedValue({ documents: [summary(1, "first.csv")] });
@@ -334,6 +340,34 @@ describe("App multidocument tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Insert columns from grid" }));
     await waitFor(() => expect(screen.getByTestId("grid").getAttribute("data-column-width")).toBe(""));
+  });
+
+  it("keeps custom row heights when a cell is edited in a sorted view", async () => {
+    const first = { ...summary(1, "first.csv"), sortCount: 1 };
+    vi.mocked(getWorkspaceSummary).mockResolvedValue({ documents: [first] });
+    vi.mocked(applySessionEdit).mockResolvedValue({ ...first, revision: 1, dirty: true });
+    render(<App />);
+    await screen.findByRole("tab", { name: "first.csv" });
+    fireEvent.click(screen.getByRole("button", { name: "Set grid state" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit cell from grid" }));
+    await waitFor(() => expect(applySessionEdit).toHaveBeenCalledWith(1, { kind: "setCells", cells: [{ row: 0, column: 0, value: "Edited" }] }, 0));
+    expect(screen.getByTestId("grid").getAttribute("data-row-height")).toBe("60");
+    expect(screen.getByTestId("grid").getAttribute("data-selection-row")).toBe("7");
+  });
+
+  it("waits for the active cell to save before removing sorting and filters", async () => {
+    const first = { ...summary(1, "first.csv"), sortCount: 1, filtersActive: true };
+    vi.mocked(getWorkspaceSummary).mockResolvedValue({ documents: [first] });
+    vi.mocked(setSessionView).mockResolvedValue({ ...first, sortCount: 0, filtersActive: false, viewRevision: 1 });
+    render(<App />);
+    await screen.findByRole("tab", { name: "first.csv" });
+    let finish!: () => void;
+    vi.mocked(flushCellEdits).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Quitar filtros y ordenación" }));
+    expect(setSessionView).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    await waitFor(() => expect(setSessionView).toHaveBeenCalledWith(1, { sorts: [], filters: [] }));
+    expect(applySessionEdit).not.toHaveBeenCalled();
   });
 
   it("clears both sizing axes after undo", async () => {

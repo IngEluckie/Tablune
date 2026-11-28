@@ -101,6 +101,13 @@ access during the first build and does not require `sudo`. Run the same command
 again to rebuild and update the installation. Linux compilation and GUI behavior
 must be validated on the target machine.
 
+## MCP integration
+
+The [local MCP connector](integrations/mcp/README.md) reads saved projects by default.
+With `--enable-edit`, it can also edit cell values and Markdown notes in open projects,
+using revision checks, editor synchronization, and Tablune's normal save operations.
+Live editing requires the updated desktop app to be running.
+
 ## Quality checks
 
 ```bash
@@ -120,15 +127,23 @@ Choose **New project** on Home, import CSV tables, and create or import a Python
 
 CSV workspaces retain their existing macro panel and save behavior, and also offer **Run in background** with results in the jobs panel. Background jobs use a selectable time limit (10 minutes by default) and last only for the current app session. **Create project from this CSV** copies the current in-memory data and view, including unsaved edits, while leaving the original CSV open. Exporting a table produces a CSV and does not save the project.
 
+The header uses compact icons for the autosave toggle and save status. Hover for descriptions, including pending changes, saving, missing location, or an error; the retry action remains available as an icon after a failed save. Click a ribbon section (or activate its button with Enter/Space) to open or change its tools. Hovering the header never opens or switches panels, and pinning remains available.
+
 ## Project explorer
 
 The left sidebar contains one folder tree for tables, Markdown documents, and Python scripts. Use **＋** to create a folder/item or import CSV, Markdown, or Python into the selected folder (selecting a file uses its parent). Click the project name to target the root. Folders can mix item types and contain nested folders.
 
 CSV and Markdown rows hide the final `.csv` and `.md` extensions; tooltips and file actions retain the full names. Drag between rows to reorder items: an insertion line and a destination label show the final position. Drop in the center of a folder or on the project root to move an item to its end, or use **⋯ → Mover a…**. Use **Renombrar** or F2 to rename, and **Quitar carpeta y conservar contenido** to lift children to the parent without deleting documents. Sibling folder-name conflicts and invalid moves are rejected before changing the project. Item menus also export content or duplicate a table. Expansion and custom sibling order are remembered locally per project on this device, using stable item IDs; new items follow the custom order. Reordering does not change file names, paths, or project contents. Breadcrumbs show the active item's logical path. Scripts still edit beside the active table; returning to the explorer retains its state. **Funciones del proyecto** remains a fixed project-wide tool.
 
+To rename directly in the explorer, click a name, pause, and click it again. Enter or leaving the field saves; Escape cancels. A fast double-click or a drag does not start renaming. Rename fields edit only the base name of CSV, Markdown, and Python files and retain the original extension automatically, including when an extension is pasted with the new name.
+
 Folders live inside the portable `.tablune` project. They do not create local directories, alter Python imports, or change script input bindings. Old projects open with their items at the root; their next save writes format 9.
 
 ## Python in cells
+
+While editing a cell or its formula bar, **Enter** saves and selects the cell below; **Tab** saves and selects the cell to the right. **Shift+Enter** moves up and **Shift+Tab** moves left. Navigation keeps the next cell visible and skips complete merged regions. These shortcuts work in standalone CSV files and project sheets; formula suggestions still accept Enter/Tab before committing a completed formula.
+
+The row count reports existing data, not an editing limit. Blank rows remain editable with sorting or filters active, and the grid adds more blank space as it grows. Cell edits, new rows, undo/redo of values, and background formula results keep the current row positions. New rows stay visible while you complete them, even if they do not yet match the filter. Choose a sort/filter again to refresh the view, or use **Quitar filtros y ordenación** to show all rows in their original order without deleting data. Reopening a project applies its saved sort/filter settings again.
 
 In a project sheet, enter `10` in B1, `20` in C1, and `=B1 + C1` in A1. A1 automatically displays `30`, retains its formula, and updates when B1 or C1 changes. Imported headers remain visible in row 1; all project columns use A, B, C addresses.
 

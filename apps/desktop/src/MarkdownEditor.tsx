@@ -12,7 +12,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as ipc from "./ipc";
-import { registerMarkdownEditor, trackMarkdownOperation as trackOperation } from "./markdownPending";
+import { registerExternalMarkdown, registerMarkdownEditor, trackMarkdownOperation as trackOperation } from "./markdownPending";
 import { fileLink, insertDocumentLink, linkTrigger, markdownLink, parseTabluneLink, projectLink, type MarkdownLinkTarget } from "./markdownLinks";
 import { completionDatePlugin } from "./markdownTaskDates";
 import { hasUnsupportedMarkdown, isMarkdownBreakHtml, requiresSourceMode } from "./markdownSupport";
@@ -37,6 +37,7 @@ export default function MarkdownEditor(props: Props) {
   const saveTargetId = props.projectId === null ? `markdown:${props.documentId}` : `project:${props.projectId}`;
   const trackMarkdownOperation = <T,>(operation: Promise<T>) => trackOperation(operation, saveTargetId);
   const [mode, setMode] = useState<"visual" | "source">(() => requiresSourceMode(props.value) ? "source" : "visual");
+  const [externalRevision, setExternalRevision] = useState(0);
   const [linkQuery, setLinkQuery] = useState<string | null>(null);
   const linkRange = useRef<{ from: number; to: number } | null>(null);
   const updateLinkQuery = (before: string, cursor: number) => {
@@ -62,6 +63,7 @@ export default function MarkdownEditor(props: Props) {
   const ready = useRef<Promise<unknown>>(Promise.resolve());
   const historyState = useRef({ undo: [] as string[], redo: [] as string[], last: 0 });
   const replaying = useRef(false);
+  const externalUpdate = useRef(false);
   const readOnly = useRef(new Compartment());
   const [historyRevision, setHistoryRevision] = useState(0);
   const urls = useRef(new Map<string, Promise<string>>());
@@ -75,8 +77,32 @@ export default function MarkdownEditor(props: Props) {
       h.redo = []; h.last = Date.now();
       while (h.undo.length > 1 && (h.undo.length > 100 || h.undo.reduce((sum, item) => sum + item.length * 2, 0) > 64 * 1024 * 1024)) h.undo.shift();
     }
-    text.current = value; latest.current.onChange(value); setHistoryRevision(r => r + 1);
+    text.current = value;
+    if (!externalUpdate.current) latest.current.onChange(value);
+    setHistoryRevision(r => r + 1);
   };
+  useEffect(() => registerExternalMarkdown(props.projectId, props.documentId, async content => {
+    await ready.current;
+    if (!mounted.current || content === text.current) return;
+    flushRef.current();
+    historyState.current.undo.push(text.current);
+    historyState.current.redo = []; historyState.current.last = 0;
+    while (historyState.current.undo.length > 1 && (historyState.current.undo.length > 100 || historyState.current.undo.reduce((sum, item) => sum + item.length * 2, 0) > 64 * 1024 * 1024)) historyState.current.undo.shift();
+    replaying.current = true; externalUpdate.current = true;
+    try {
+      if (source.current) source.current.dispatch({ changes: { from: 0, to: source.current.state.doc.length, insert: content } });
+      else {
+        // Reopen the visual document from the exact source, with a fresh serialization
+        // baseline. Unsupported syntax follows the normal source-mode fallback.
+        text.current = content;
+        setExternalRevision(revision => revision + 1);
+      }
+      text.current = content;
+      setHistoryRevision(r => r + 1);
+    } finally { replaying.current = false; externalUpdate.current = false; }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await ready.current;
+  }), [props.projectId, props.documentId]);
   useEffect(() => registerMarkdownEditor(() => flushRef.current(), saveTargetId), [saveTargetId]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; for (const url of blobUrls.current) URL.revokeObjectURL(url); blobUrls.current.clear(); urls.current.clear(); }; }, []);
   // Parent acknowledgements do not reset the selection, history or unconfirmed input.
@@ -96,7 +122,7 @@ export default function MarkdownEditor(props: Props) {
     source.current = view;
     flushRef.current = () => publish(view.state.doc.toString());
     return () => { flushRef.current(); flushRef.current = () => {}; source.current = null; view.destroy(); };
-  }, [mode]);
+  }, [mode, externalRevision]);
   useEffect(() => {
     if (mode !== "visual" || !host.current) return;
     const element = document.createElement("div"); host.current.append(element);
@@ -211,7 +237,7 @@ export default function MarkdownEditor(props: Props) {
       flushRef.current(); flushRef.current = () => {}; alive = false; editor.current = null;
       ready.current = task.then(async () => { if (instance) await instance.destroy(); element.remove(); });
     };
-  }, [mode]);
+  }, [mode, externalRevision]);
   useEffect(() => {
     editor.current?.setReadonly(Boolean(props.disabled));
     source.current?.dispatch({ effects: readOnly.current.reconfigure(EditorView.editable.of(!props.disabled)) });

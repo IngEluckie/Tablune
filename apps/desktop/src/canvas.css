@@ -24,3 +24,143 @@
 .standalone-canvas{display:flex;flex-direction:column;min-height:0;overflow:hidden}.standalone-canvas[hidden]{display:none}
 
 .canvas-draw{cursor:crosshair}
+
+.canvas-presentation {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: var(--grid-background);
+  color: var(--text);
+}
+
+.canvas-presentation[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-presentation-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.canvas-presentation-stage[data-tool="pan"] { cursor: grab; }
+.canvas-presentation-stage[data-tool="panning"] { cursor: grabbing; }
+.canvas-presentation-stage[data-tool="laser"] { cursor: none; }
+
+.canvas-presentation-scene,
+.canvas-presentation-laser {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.canvas-presentation-laser circle {
+  fill: #e52438;
+  stroke: #fff;
+  stroke-width: 1;
+  filter: drop-shadow(0 0 2px #86112e);
+}
+
+.canvas-presentation-laser line {
+  stroke: #e52438;
+  stroke-width: 4;
+  stroke-linecap: round;
+  animation: canvas-laser-fade 1.5s linear both;
+}
+
+@keyframes canvas-laser-fade {
+  from { opacity: .85; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-presentation-laser line { animation-timing-function: step-end; }
+}
+
+.canvas-presentation-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.canvas-presentation-controls,
+.canvas-presentation-zoom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.canvas-presentation-controls {
+  align-self: center;
+  max-width: calc(100% - 24px);
+  margin: 0 12px 16px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-background);
+}
+
+.canvas-presentation-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  background: var(--control-background);
+  color: var(--text);
+}
+
+.canvas-presentation-controls button:not([aria-disabled="true"]):hover { background: var(--accent-hover); }
+.canvas-presentation-controls button[aria-disabled="true"] { opacity: .45; }
+.canvas-presentation-controls button[aria-pressed="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.canvas-presentation-controls button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.canvas-presentation-controls output {
+  min-width: 48px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.canvas-presentation-controls kbd {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.canvas-presentation-laser-icon {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e52438;
+}

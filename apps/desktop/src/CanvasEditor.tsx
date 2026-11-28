@@ -7,16 +7,17 @@ import { registerMarkdownEditor, trackMarkdownOperation } from "./markdownPendin
 import { importCanvasImage, readCanvasImage } from "./ipc";
 import { imageDataUrl, exportCanvas } from "./canvasExport";
 import { NodeDrawing, EdgeDrawing, type Target } from "./CanvasScene";
+import CanvasPresentation from "./CanvasPresentation";
 import { freehandNode, alignNodes, bounds, canvasClipboard, canvasId, connector, duplicate, endpoint, fragment, newNode, removeElements, selectionWithGroups, type CanvasContent, type CanvasDocument, type CanvasNode, type CanvasEdge, type Endpoint, type NodeKind, type Point, type Side } from "./canvasModel";
 import "./canvas.css";
-interface Props { document:CanvasDocument; value:CanvasContent; project:ProjectSummary; active:boolean; disabled:boolean; onChange:(content:CanvasContent)=>void; onOpen:(target:Target)=>void; onError:(e:unknown)=>void; }
+interface Props { document:CanvasDocument; value:CanvasContent; project:ProjectSummary; active:boolean; disabled:boolean; onChange:(content:CanvasContent)=>void; onOpen:(target:Target)=>void; onError:(e:unknown)=>void; onClosePresentation?:()=>void; }
 interface View extends Point { zoom:number; grid:boolean; snap:boolean; }
 type Gesture = {type:"move"|"resize"|"pan"|"select"|"draw"; points?:Point[]; strokeId?:string; start:Point; before:CanvasContent; ids:string[]; view:View; moved:boolean};
 const kinds: [NodeKind,string][]=[["rect","Rectángulo"],["rounded","Redondeado"],["ellipse","Elipse"],["diamond","Rombo"],["text","Texto"],["note","Nota"]];
 const sides:Side[]=["top","right","bottom","left"];
 const sideLabels={top:"Arriba",right:"Derecha",bottom:"Abajo",left:"Izquierda"};
 function initialView(key:string):View {try{const v=JSON.parse(localStorage.getItem(key)??"null");if(v&&Number.isFinite(v.x)&&Number.isFinite(v.y)&&v.zoom>=.1&&v.zoom<=4)return {...v,grid:!!v.grid,snap:!!v.snap};}catch{/* Session defaults. */}return {x:40,y:40,zoom:1,grid:true,snap:false};}
-export default function CanvasEditor({document:doc,value,project,active,disabled,onChange,onOpen,onError}:Props) {
+export default function CanvasEditor({document:doc,value,project,active,disabled,onChange,onOpen,onError,onClosePresentation}:Props) {
   const [content,setContent]=useState(value),current=useRef(content);current.current=content;
   const [selection,setSelection]=useState<string[]>([]),[tool,setTool]=useState<NodeKind|"select"|"hand"|"connect">("select");
   const [view,setView]=useState(()=>initialView(`tablune.canvas.${project.persistentId}.${doc.id}`));
@@ -102,7 +103,7 @@ const dx=(event.clientX-g.start.x)/g.view.zoom,dy=(event.clientY-g.start.y)/g.vi
   }
   const importFile=()=>void (async()=>{const path=await open({filters:[{name:"Imagen",extensions:["png","jpg","jpeg"]}]});if(typeof path==="string")await importImage(path);})().catch(onError);
   async function doExport(format:"png"|"svg"){setExporting(true);try{flush.current();let c=current.current;if(onlySelected){const ids=new Set(selection);const edges=c.edges.filter(e=>ids.has(e.id));c={nodes:c.nodes.filter(n=>ids.has(n.id)||edges.some(e=>e.from.nodeId===n.id||e.to.nodeId===n.id)),edges:c.edges.filter(e=>ids.has(e.id)||(ids.has(e.from.nodeId)&&ids.has(e.to.nodeId)))};}await exportCanvas(c,project.projectId,doc.name,targets,format,transparent);}catch(e){onError(e);}finally{setExporting(false);}}
-  return <section className="canvas-editor" {...history} onKeyDown={event=>{
+  return <><section className="canvas-editor" {...history} onKeyDown={event=>{
     const input=event.target instanceof Element&&!!event.target.closest("input,textarea,select");if(input)return;
     const key=event.key.toLowerCase(),mod=event.ctrlKey||event.metaKey;
     if(key==="escape"){finishGesture(true);setConnection(null);setTool("select");setSelection([]);setLinkPicker(false);setStatus("");return;}
@@ -173,5 +174,7 @@ const dx=(event.clientX-g.start.x)/g.view.zoom,dy=(event.clientY-g.start.y)/g.vi
       {!!selection.length&&!inspector&&<button className="canvas-show-props" onClick={()=>setInspector(true)}>Propiedades</button>}
     </div>
     <footer className="canvas-footer"><span role="status">{connection?status||"Selecciona un punto de conexión":status||`${content.nodes.length} objetos · ${content.edges.length} conexiones`}</span><label><input type="checkbox" checked={view.grid} onChange={e=>setView({...view,grid:e.target.checked})}/>Cuadrícula</label><label><input type="checkbox" checked={view.snap} onChange={e=>setView({...view,snap:e.target.checked})}/>Ajustar</label><button onClick={()=>zoom(view.zoom/1.2)} aria-label="Alejar">−</button><button onClick={()=>zoom(1)}>{Math.round(view.zoom*100)}%</button><button onClick={()=>zoom(view.zoom*1.2)} aria-label="Acercar">＋</button><button onClick={fit}>Ver todo</button></footer>
-  </section>;
+  </section>
+  {onClosePresentation && <CanvasPresentation name={doc.name} content={content} images={images} targets={targets} onExit={onClosePresentation} onError={onError} />}
+  </>;
 }

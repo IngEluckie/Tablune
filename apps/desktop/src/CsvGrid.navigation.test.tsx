@@ -147,7 +147,7 @@ describe.each([false, true])("keyboard navigation (project: %s)", (project) => {
     await waitFor(() => expect(document.activeElement).toBe(viewport));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
     expect(onSelectionChange).toHaveBeenLastCalledWith({
-      anchor: { row: 0, column: 1 }, focus: { row: 0, column: 1 }, mode: "cells",
+      anchor: { row: 1, column: 1 }, focus: { row: 1, column: 1 }, mode: "cells",
     });
     expect(onApplyEdit).toHaveBeenCalledTimes(1);
   });
@@ -173,6 +173,72 @@ describe.each([false, true])("keyboard navigation (project: %s)", (project) => {
     expect(onSelectionChange).toHaveBeenLastCalledWith({
       anchor: { row, column }, focus: { row, column }, mode: "cells",
     });
+  });
+
+  it.each([
+    ["Enter", false, 2, 1], ["Tab", false, 1, 2],
+    ["Enter", true, 0, 1], ["Tab", true, 1, 0],
+  ] as const)("saves a typed cell with %s (Shift: %s) and selects the adjacent cell", async (key, shiftKey, row, column) => {
+    const cell = { row: 1, column: 1 };
+    const { viewport, getByLabelText, onApplyEdit, onSelectionChange } = mount({ initialSelection: { anchor: cell, focus: cell, mode: "cells" } });
+    viewport.focus();
+    fireEvent.keyDown(viewport, { key: "5" });
+    const editor = await waitFor(() => getByLabelText("Edit cell"));
+    fireEvent.change(editor, { target: { value: "51" } });
+    expect(fireEvent.keyDown(editor, { key, shiftKey })).toBe(false);
+    fireEvent.blur(editor);
+    expect(document.activeElement).toBe(viewport);
+    expect(onSelectionChange).toHaveBeenLastCalledWith({ anchor: { row, column }, focus: { row, column }, mode: "cells" });
+    await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({ kind: project ? "setSheetCells" : "setCells", cells: [{ row: 1, column: 1, value: "51" }] }));
+  });
+
+  it("confirms an F2 edit with Tab and lets typing continue in the cell to the right", async () => {
+    const { viewport, getByLabelText, onApplyEdit, onSelectionChange } = mount();
+    fireEvent.keyDown(viewport, { key: "F2" });
+    const editor = await waitFor(() => getByLabelText("Edit cell"));
+    fireEvent.change(editor, { target: { value: "First" } });
+    fireEvent.keyDown(editor, { key: "Tab" });
+    expect(document.activeElement).toBe(viewport);
+    expect(onSelectionChange).toHaveBeenLastCalledWith({ anchor: { row: 0, column: 1 }, focus: { row: 0, column: 1 }, mode: "cells" });
+    fireEvent.keyDown(document.activeElement!, { key: "N" });
+    expect(await waitFor(() => getByLabelText("Edit cell"))).toHaveProperty("value", "N");
+    await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({ kind: project ? "setSheetCells" : "setCells", cells: [{ row: 0, column: 0, value: "First" }] }));
+  });
+
+  it("keeps consecutive Enter and Tab edits in order while earlier saves are pending", async () => {
+    let finish!: () => void;
+    const onApplyEdit = vi.fn<() => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
+      .mockResolvedValue(undefined);
+    const { viewport, getByLabelText, onSelectionChange } = mount({ onApplyEdit });
+    fireEvent.keyDown(viewport, { key: "a" });
+    fireEvent.keyDown(await waitFor(() => getByLabelText("Edit cell")), { key: "Enter" });
+    fireEvent.keyDown(viewport, { key: "b" });
+    const second = await waitFor(() => getByLabelText("Edit cell"));
+    fireEvent.keyDown(second, { key: "Tab" });
+    fireEvent.keyDown(viewport, { key: "c" });
+    const third = await waitFor(() => getByLabelText("Edit cell"));
+    expect(third).toHaveProperty("value", "c");
+    expect(onApplyEdit).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).toHaveBeenLastCalledWith({ anchor: { row: 1, column: 1 }, focus: { row: 1, column: 1 }, mode: "cells" });
+    await act(async () => { finish(); });
+    expect(onApplyEdit.mock.calls).toEqual([
+      [{ kind: project ? "setSheetCells" : "setCells", cells: [{ row: 0, column: 0, value: "a" }] }],
+      [{ kind: project ? "setSheetCells" : "setCells", cells: [{ row: 1, column: 0, value: "b" }] }],
+    ]);
+    expect(document.activeElement).toBe(third);
+    expect(third).toHaveProperty("value", "c");
+  });
+
+  it("reveals the next cell after Enter and Tab cross the visible edges", async () => {
+    const cell = { row: 19, column: 3 };
+    const { viewport, getByLabelText } = mount({ initialSelection: { anchor: cell, focus: cell, mode: "cells" } });
+    fireEvent.keyDown(viewport, { key: "1" });
+    fireEvent.keyDown(await waitFor(() => getByLabelText("Edit cell")), { key: "Enter" });
+    expect(viewport.scrollTop).toBe(20);
+    fireEvent.keyDown(viewport, { key: "2" });
+    fireEvent.keyDown(await waitFor(() => getByLabelText("Edit cell")), { key: "Tab" });
+    expect(viewport.scrollLeft).toBe(52);
   });
 
   it.each(["F2", "double-click"])("allows text-cursor editing after typing via %s", async (method) => {

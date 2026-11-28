@@ -10,6 +10,9 @@ pub mod projects;
 pub mod sheets;
 #[path = "cell_styles.rs"]
 pub mod styles;
+#[cfg(test)]
+#[path = "stable_view_tests.rs"]
+mod stable_view_tests;
 use crate::formulas::{self, DependencyGraph, SheetData};
 use std::{
     borrow::Cow,
@@ -208,7 +211,7 @@ pub struct ViewState {
     pub filters: Vec<FilterSpec>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellInput {
     pub row: usize,
@@ -889,6 +892,51 @@ impl DocumentSession {
         self.view_revision = self.view_revision.wrapping_add(1);
     }
 
+    fn source_row_for_view(&self, view_row: usize) -> usize {
+        self.visible_rows.get(view_row).copied().unwrap_or_else(|| {
+            // Blank rows append after all physical rows, never into rows hidden by a filter.
+            let first_new = self
+                .document
+                .row_count()
+                .max(usize::from(self.project_id.is_none() && self.header_enabled));
+            first_new.saturating_add(view_row.saturating_sub(self.visible_rows.len()))
+        })
+    }
+
+    fn update_view_after_edit(&mut self, operation: &InternalOp, previous_row_count: usize) {
+        if matches!(
+            operation,
+            InternalOp::SetCells { .. }
+                | InternalOp::StyleOnly
+                | InternalOp::MetadataOnly
+                | InternalOp::SetDelimiter(_)
+        ) {
+            // A sort/filter is a snapshot until the user explicitly applies a view again.
+            // Keep edited rows visible and append new rows in their displayed positions.
+            let end = self.document.row_count();
+            let start = self.data_start();
+            if end < previous_row_count {
+                let mut removed = false;
+                let mut shifted = false;
+                self.visible_rows.retain(|row| {
+                    let keep = *row >= start && *row < end;
+                    if !keep {
+                        removed = true;
+                    } else if removed {
+                        shifted = true;
+                    }
+                    keep
+                });
+                if shifted {
+                    self.view_revision = self.view_revision.wrapping_add(1);
+                }
+            }
+            self.visible_rows.extend(previous_row_count.max(start)..end);
+        } else {
+            self.rebuild_view();
+        }
+    }
+
     fn compare_rows(&self, left: usize, right: usize) -> Ordering {
         for sort in &self.view.sorts {
             let left_value = self.cell_value(left, sort.column);
@@ -970,11 +1018,7 @@ impl DocumentSession {
         column_count: usize,
     ) -> GridWindow {
         let rows = (row_start..row_start.saturating_add(row_count.min(500)))
-            .filter_map(|view_index| {
-                self.style_source_row(view_index)
-                    .or_else(|| self.visible_rows.get(view_index).copied())
-                    .map(|source_row| (view_index, source_row))
-            })
+            .map(|view_index| (view_index, self.source_row_for_view(view_index)))
             .map(|(view_index, source_row)| GridRow {
                 view_index,
                 source_row,
@@ -1251,6 +1295,7 @@ impl DocumentSession {
         if estimated_bytes > HISTORY_BYTES {
             return Err("The edit exceeds the 64 MiB Undo limit".into());
         }
+        let previous_row_count = self.document.row_count();
         self.execute(&record.forward)?;
         if let Some(change) = &record.sheet {
             change.apply(&mut self.sheet, true);
@@ -1269,13 +1314,13 @@ impl DocumentSession {
         if !matches!(record.forward, InternalOp::StyleOnly) {
             self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
         }
+        self.update_view_after_edit(&record.forward, previous_row_count);
         self.history.record(Transaction {
             before_state,
             after_state,
             estimated_bytes,
             value: record,
         });
-        self.rebuild_view();
         Ok(())
     }
 
@@ -1544,6 +1589,7 @@ impl DocumentSession {
         let Some(transaction) = self.history.take_undo() else {
             return Ok(());
         };
+        let previous_row_count = self.document.row_count();
         self.execute(&transaction.value.inverse)?;
         if let Some(change) = &transaction.value.sheet {
             change.apply(&mut self.sheet, false);
@@ -1560,8 +1606,8 @@ impl DocumentSession {
         if !matches!(transaction.value.forward, InternalOp::StyleOnly) {
             self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
         }
+        self.update_view_after_edit(&transaction.value.inverse, previous_row_count);
         self.history.finish_undo(transaction);
-        self.rebuild_view();
         Ok(())
     }
 
@@ -1569,6 +1615,7 @@ impl DocumentSession {
         let Some(transaction) = self.history.take_redo() else {
             return Ok(());
         };
+        let previous_row_count = self.document.row_count();
         self.execute(&transaction.value.forward)?;
         if let Some(change) = &transaction.value.sheet {
             change.apply(&mut self.sheet, true);
@@ -1585,8 +1632,8 @@ impl DocumentSession {
         if !matches!(transaction.value.forward, InternalOp::StyleOnly) {
             self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
         }
+        self.update_view_after_edit(&transaction.value.forward, previous_row_count);
         self.history.finish_redo(transaction);
-        self.rebuild_view();
         Ok(())
     }
 

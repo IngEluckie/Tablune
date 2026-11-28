@@ -61,9 +61,9 @@ describe("RibbonHeader", () => {
       navigation={<button>Home</button>} fileActions={<button>Save project</button>} />);
     expect(screen.getByRole("button", { name: "Home" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
     expect(screen.getAllByRole("button", { name: /Save/ })).toHaveLength(1);
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Dark mode" }));
     expect(onThemeChange).toHaveBeenCalledWith("dark");
     expect(screen.queryByRole("button", { name: "Reset Cell Size" })).toBeNull();
@@ -100,14 +100,14 @@ describe("RibbonHeader", () => {
     expect(formulas.onCancel).toHaveBeenCalledOnce();
   });
 
-  it("opens from a menu hover and closes after leaving the top region", () => {
+  it("opens by clicking a menu and closes after leaving the top region", () => {
     vi.useFakeTimers();
     render(<RibbonHeader {...defaultProps} />);
 
     const region = screen.getByTestId("top-region");
     expect(region.classList.contains("ribbon-open")).toBe(false);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
     expect(region.classList.contains("ribbon-open")).toBe(true);
 
     fireEvent.mouseLeave(region);
@@ -117,14 +117,35 @@ describe("RibbonHeader", () => {
     expect(region.classList.contains("ribbon-open")).toBe(false);
   });
 
-  it("opens when hovering the document and brand area", () => {
+  it("does not open or switch panels when hovering menus, the document, or the brand", () => {
     render(<RibbonHeader {...defaultProps} />);
 
     const region = screen.getByTestId("top-region");
     fireEvent.mouseEnter(screen.getByTitle("Untitled.csv"));
+    fireEvent.mouseEnter(screen.getByRole("img", { name: "Tablune Sheets" }));
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Data" }));
+    expect(region.classList.contains("ribbon-open")).toBe(false);
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    for (const name of ["File", "Edit", "Data"]) fireEvent.mouseEnter(screen.getByRole("button", { name }));
+    expect(screen.getByRole("region", { name: "View options" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("region", { name: "Data options" })).toBeNull();
+  });
 
-    expect(region.classList.contains("ribbon-open")).toBe(true);
-    expect(screen.getByRole("button", { name: "New" })).toBeTruthy();
+  it("keeps a pinned panel unchanged on hover and focus until a menu is activated", () => {
+    window.localStorage.setItem("tablune.ribbonPinned", "true");
+    render(<RibbonHeader {...defaultProps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Data" }));
+    const edit = screen.getByRole("button", { name: "Edit" });
+    fireEvent.mouseEnter(edit);
+    fireEvent.focus(edit);
+    expect(screen.getByRole("region", { name: "Data options" })).toBeTruthy();
+    // Native buttons dispatch click for Enter/Space, as well as pointer activation.
+    fireEvent.click(edit, { detail: 0 });
+    expect(screen.getByRole("region", { name: "Edit options" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Pin" })).toHaveProperty("checked", true);
   });
 
   it("restores and updates the persistent pin preference", () => {
@@ -144,11 +165,11 @@ describe("RibbonHeader", () => {
   it("switches contextual content and exposes implemented commands", () => {
     render(<RibbonHeader {...defaultProps} />);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Paste" }) as HTMLButtonElement).disabled).toBe(false);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "Data" }));
+    fireEvent.click(screen.getByRole("button", { name: "Data" }));
     expect((screen.getByRole("button", { name: "Insert Row" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Python Macro" }));
     expect(defaultProps.onPythonMacro).toHaveBeenCalledOnce();
@@ -157,13 +178,25 @@ describe("RibbonHeader", () => {
     });
     expect(defaultProps.onDelimiterChange).toHaveBeenCalledWith(";");
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     expect((screen.getByRole("button", { name: "Reset Cell Size" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("names the view reset clearly and keeps it independent from data edits", () => {
+    const onClearView = vi.fn();
+    render(<RibbonHeader {...defaultProps} hasView onClearView={onClearView} />);
+    fireEvent.click(screen.getByRole("button", { name: "Data" }));
+    const reset = screen.getByRole("button", { name: "Quitar filtros y ordenación" });
+    expect(reset.title).toContain("No borra datos");
+    expect(screen.queryByRole("button", { name: "Clear View" })).toBeNull();
+    fireEvent.click(reset);
+    expect(onClearView).toHaveBeenCalledOnce();
+    expect(defaultProps.onDeleteRow).not.toHaveBeenCalled();
   });
 
   it("enables and runs the cell-size reset when custom sizing exists", () => {
     render(<RibbonHeader {...defaultProps} hasCustomSizing />);
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
 
     const reset = screen.getByRole("button", { name: "Reset Cell Size" }) as HTMLButtonElement;
     expect(reset.disabled).toBe(false);
@@ -174,7 +207,7 @@ describe("RibbonHeader", () => {
 
   it("reflects and changes the dark mode preference", () => {
     const { rerender } = render(<RibbonHeader {...defaultProps} />);
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
 
     const darkMode = screen.getByRole("checkbox", { name: "Dark mode" });
     expect((darkMode as HTMLInputElement).checked).toBe(false);
@@ -187,7 +220,7 @@ describe("RibbonHeader", () => {
 
   it("preserves the working file actions", () => {
     render(<RibbonHeader {...defaultProps} />);
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
 
     fireEvent.click(screen.getByRole("button", { name: "New" }));
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
@@ -202,7 +235,7 @@ describe("RibbonHeader", () => {
 
   it("enables duplicate only for a saved document", () => {
     const { rerender } = render(<RibbonHeader {...defaultProps} />);
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
     expect((screen.getByRole("button", { name: "Duplicar" }) as HTMLButtonElement).disabled).toBe(true);
 
     rerender(<RibbonHeader {...defaultProps} canDuplicate />);
@@ -215,22 +248,22 @@ describe("RibbonHeader", () => {
   it("locks document mutations while keeping navigation tools available", () => {
     render(<RibbonHeader {...defaultProps} mutationsLocked canUndo canRedo hasView hasCustomSizing />);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
     expect((screen.getByRole("button", { name: "New" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect((screen.getByRole("button", { name: "Cut" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Paste" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole("button", { name: "Find" }) as HTMLButtonElement).disabled).toBe(false);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "Data" }));
+    fireEvent.click(screen.getByRole("button", { name: "Data" }));
     expect((screen.getByRole("combobox", { name: "Delimiter" }) as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Insert Row" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Explore" }) as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.mouseEnter(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     expect((screen.getByRole("checkbox", { name: "First row is header" }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("checkbox", { name: "Dark mode" }) as HTMLInputElement).disabled).toBe(false);
     expect((screen.getByRole("button", { name: "Reset Cell Size" }) as HTMLButtonElement).disabled).toBe(false);
@@ -267,7 +300,7 @@ describe("RibbonHeader", () => {
 it("provides sheet zoom controls in View", () => {
   const onZoomChange = vi.fn();
   const { rerender } = render(<RibbonHeader {...defaultProps} zoom={1} onZoomChange={onZoomChange} />);
-  fireEvent.mouseEnter(screen.getByRole("button", { name: "View" }));
+  fireEvent.click(screen.getByRole("button", { name: "View" }));
   fireEvent.change(screen.getByLabelText("Sheet zoom level"), { target: { value: "150" } });
   expect(onZoomChange).toHaveBeenLastCalledWith(1.5);
   rerender(<RibbonHeader {...defaultProps} zoom={1.5} onZoomChange={onZoomChange} />);

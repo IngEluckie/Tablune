@@ -353,7 +353,8 @@ export default function CsvGrid({
   const previewRevision = useRef(0);
   const [imagePreview, setImagePreview] = useState<CellInfo | null>(null);
   const thumbnails = useImageThumbnails(summary.documentId, windowData);
-  const [activeInfo, setActiveInfo] = useState<CellInfo | null>(null);
+  const [activeCell, setActiveCell] = useState<{ focus: CellCoordinate; viewRevision: number; info: CellInfo | null } | null>(null);
+  const activeInfo = activeCell?.viewRevision === summary.viewRevision && activeCell.focus.row === selection.focus.row && activeCell.focus.column === selection.focus.column ? activeCell.info : null;
   const [barEditing, setBarEditing] = useState(false);
   const formulaBarRef = useRef<HTMLInputElement>(null);
   const cellEditorRef = useRef<HTMLInputElement>(null);
@@ -391,7 +392,12 @@ export default function CsvGrid({
   );
 
   const columnCount = Math.max(MIN_COLUMNS, summary.columnCount, summary.styledColumnCount ?? 0,...(summary.merges??[]).map(m=>m.endColumn+1));
-  const rowCount = Math.max(MIN_ROWS,...(summary.merges??[]).map(m=>m.endRow+1), summary.visibleRowCount || 1, !summary.filtersActive && summary.sortCount === 0 ? summary.styledRowCount ?? 0 : 0);
+  const styledRows = summary.filtersActive || summary.sortCount > 0
+    ? summary.visibleRowCount + Math.max(0, (summary.styledRowCount ?? 0) - summary.rowCount)
+    : summary.styledRowCount ?? 0;
+  const usedRows = Math.max(summary.visibleRowCount, styledRows, ...(summary.merges ?? []).map(m => m.endRow + 1));
+  // Always leave another block of editable blank rows after the used area.
+  const rowCount = Math.max(MIN_ROWS, Math.ceil((usedRows + 1) / MIN_ROWS) * MIN_ROWS);
   const activeSizing = useMemo<GridSizingState>(() => {
     if (!resizeState) return initialSizing;
     if (resizeState.axis === "column") {
@@ -557,9 +563,10 @@ export default function CsvGrid({
 
   const cachedRow = useCallback(
     (viewRow: number) => {
+      if (windowData?.documentId !== summary.documentId || windowData.viewRevision !== summary.viewRevision) return undefined;
       return windowData?.rows.find((row) => row.viewIndex === viewRow);
     },
-    [windowData],
+    [windowData, summary.documentId, summary.viewRevision],
   );
 
   const getCell = useCallback(
@@ -1018,10 +1025,14 @@ export default function CsvGrid({
   };
 
   const knownSourceRowForView = (viewRow: number): number | null => {
+    const headerOffset = Number(summary.headerEnabled && !isSheet);
+    if (viewRow >= summary.visibleRowCount) {
+      return Math.max(summary.rowCount, headerOffset) + viewRow - summary.visibleRowCount;
+    }
     const cached = cachedRow(viewRow);
     if (cached) return cached.sourceRow;
     if (!summary.filtersActive && summary.sortCount === 0) {
-      return viewRow + Number(summary.headerEnabled && !isSheet);
+      return viewRow + headerOffset;
     }
     return null;
   };
@@ -1134,7 +1145,7 @@ export default function CsvGrid({
     if (token !== formulaOperation.current || formulaContext.current.readOnly) return;
     if (info.image) throw new Error("Selecciona una celda sin imagen para insertar la fórmula.");
     setAutoSum(null);
-    setActiveInfo(info);
+    setActiveCell({ focus: selection.focus, viewRevision: summary.viewRevision, info });
     const input = barEditing ? formulaBarRef.current : cellEditorRef.current;
     const base = editing && draft.startsWith("=") ? draft : "=";
     const start = base === "=" ? 1 : input?.selectionStart ?? base.length;
@@ -1471,6 +1482,17 @@ export default function CsvGrid({
     return true;
   };
 
+  const commitAndMove = (key: "Enter" | "Tab", backwards: boolean) => {
+    const target = editingRef.current;
+    if (!target) return;
+    void commitEdit().catch((reason) => onError(String(reason)));
+    if (!target.header) {
+      if (key === "Enter") moveSelection(backwards ? "ArrowUp" : "ArrowDown", false);
+      else moveSelection("Tab", backwards);
+    }
+    viewportRef.current?.focus({ preventScroll: true });
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (editing || event.target !== event.currentTarget) return;
     const modifier = event.metaKey || event.ctrlKey;
@@ -1603,7 +1625,7 @@ export default function CsvGrid({
           : getSheetCell(summary.documentId, row, selection.focus.column),
       )
       .then((info) => {
-        if (alive) setActiveInfo(info);
+        if (alive) setActiveCell({ focus: selection.focus, viewRevision: summary.viewRevision, info });
       })
       .catch((reason) => onError(String(reason)));
     return () => {
@@ -1614,6 +1636,7 @@ export default function CsvGrid({
     editing,
     summary.documentId,
     summary.revision,
+    summary.viewRevision,
     summary.calculationRevision,
     selection.focus.row,
     selection.focus.column,
@@ -1667,16 +1690,20 @@ export default function CsvGrid({
             appliedCode={appliedFunctions}
             onComplete={setDraft}
             aria-label="Formula bar"
-            disabled={readOnly}
+            disabled={readOnly || (!editing && knownSourceRowForView(selection.focus.row) === null && !activeInfo)}
             readOnly={!!activeInfo?.image && !editing}
             value={editing ? draft : (activeInfo?.source ?? "")}
             onFocus={() => {
-              if (activeInfo?.image) return;
               if (!editing) {
-                setDraft(activeInfo?.source ?? "");
+                const sourceRow = knownSourceRowForView(selection.focus.row) ?? activeInfo?.row;
+                if (sourceRow === undefined) return;
+                const currentInfo = activeInfo?.row === sourceRow && activeInfo.column === selection.focus.column ? activeInfo : null;
+                if (currentInfo?.image) return;
+                const cached = cachedRow(selection.focus.row)?.inputs?.[selection.focus.column - (windowData?.columnStart ?? 0)];
+                setDraft(currentInfo?.source ?? cached?.source ?? getCell(selection.focus.row, selection.focus.column));
                 setEditing({
                   viewRow: selection.focus.row,
-                  sourceRow: activeInfo?.row ?? selection.focus.row,
+                  sourceRow,
                   column: selection.focus.column,
                   header: false,
                   mode: "edit",
@@ -1691,10 +1718,11 @@ export default function CsvGrid({
                 void commitEdit().catch((reason) => onError(String(reason)));
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" || event.key === "Tab") {
                 event.preventDefault();
-                void commitEdit().catch((reason) => onError(String(reason)));
-                viewportRef.current?.focus();
+                event.stopPropagation();
+                commitAndMove(event.key, event.shiftKey);
               }
               if (event.key === "Escape") {
                 setEditing(null);
@@ -2010,10 +2038,10 @@ export default function CsvGrid({
                 moveSelection(event.key, event.shiftKey);
                 return;
               }
-              if (event.key === "Enter") {
+              if (event.key === "Enter" || event.key === "Tab") {
                 event.preventDefault();
-                void commitEdit().catch((reason) => onError(String(reason)));
-                viewportRef.current?.focus();
+                event.stopPropagation();
+                commitAndMove(event.key, event.shiftKey);
               }
               if (event.key === "Escape") {
                 setEditing(null);

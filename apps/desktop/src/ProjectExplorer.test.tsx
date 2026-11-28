@@ -13,10 +13,10 @@ const fixture = (): ProjectSummary => ({
   organization: { folders: [{ id: "data", name: "Datos", parentId: null }, { id: "source", name: "Origen", parentId: "data" }, { id: "analysis", name: "Análisis", parentId: null }], itemFolders: { t1: "source", d1: "data", s1: "analysis" } },
 });
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 function mount(overrides: Partial<ComponentProps<typeof ProjectExplorer>> = {}) {
   const project = fixture();
-  const props = { project, active: { kind: "table" as const, id: "t1" }, disabled: false, onAction: vi.fn().mockResolvedValue(project), onOpen: vi.fn(), onCreate: vi.fn(), onImport: vi.fn(), onRename: vi.fn(), onDelete: vi.fn(), onExport: vi.fn(), onDuplicate: vi.fn(), onFunctions: vi.fn(), ...overrides };
+  const props = { project, active: { kind: "table" as const, id: "t1" }, disabled: false, onAction: vi.fn().mockResolvedValue(project), onOpen: vi.fn(), onCreate: vi.fn(), onImport: vi.fn(), onRename: vi.fn(), onCommitRename: vi.fn().mockResolvedValue(undefined), onDelete: vi.fn(), onExport: vi.fn(), onDuplicate: vi.fn(), onFunctions: vi.fn(), ...overrides };
   return { ...render(<ProjectExplorer {...props} />), props };
 }
 function newMenu() { fireEvent.click(screen.getByRole("button", { name: "Nuevo elemento" })); }
@@ -40,6 +40,14 @@ function flatProject() {
   return project;
 }
 const visibleIds = () => screen.getAllByRole("treeitem").map(e => e.getAttribute("data-entry-id"));
+function slowClickName(name: string) {
+  const label = screen.getByRole("treeitem", { name }).querySelector(".project-tree-name")!;
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  fireEvent.click(label, { detail: 1 });
+  now.mockReturnValue(1600);
+  fireEvent.click(label, { detail: 1 });
+  now.mockRestore();
+}
 
 it("reveals active ancestors, opens mixed item types, and retains the tree when returning from a script", () => {
   const { props, rerender } = mount();
@@ -278,4 +286,86 @@ it("rejects folder cycles, external drops, and disabled drags without changing t
   expect(fireEvent.dragStart(source, { dataTransfer: data })).toBe(false);
   expect(source.draggable).toBe(false);
   expect(JSON.parse(localStorage.getItem("tablune.explorer.p-1")!).order).toEqual({});
+});
+it("renames on two separate name clicks, saves once on Enter, and keeps file identity and order", async () => {
+  const view = mount({ project: flatProject() });
+  const before = visibleIds();
+  slowClickName("Documento Notas.md");
+  const input = screen.getByRole("textbox", { name: "Renombrar Notas" }) as HTMLInputElement;
+  expect(input.value).toBe("Notas");
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
+  expect(view.props.onOpen).toHaveBeenCalledTimes(1);
+  fireEvent.change(input, { target: { value: "Resumen" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.blur(input);
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  expect(view.props.onCommitRename).toHaveBeenCalledExactlyOnceWith({ kind: "markdown", id: "d1" }, "Resumen.md");
+  expect(view.props.onRename).not.toHaveBeenCalled();
+  expect(visibleIds()).toEqual(before);
+  expect(document.activeElement).toBe(screen.getByRole("treeitem", { name: "Documento Notas.md" }));
+});
+it("cancels inline renaming on Escape and saves a CSV base name on blur", async () => {
+  const { props } = mount({ project: flatProject() });
+  slowClickName("Tabla Ventas.csv");
+  let input = screen.getByRole("textbox", { name: "Renombrar Ventas" }) as HTMLInputElement;
+  expect(input.value).toBe("Ventas");
+  fireEvent.change(input, { target: { value: "Cancelado" } });
+  fireEvent.keyDown(input, { key: "Escape" });
+  fireEvent.blur(input);
+  expect(props.onCommitRename).not.toHaveBeenCalled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  slowClickName("Tabla Ventas.csv");
+  input = screen.getByRole("textbox", { name: "Renombrar Ventas" }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Presupuesto.csv" } });
+  const next = screen.getByRole("treeitem", { name: "Documento Notas.md" });
+  next.focus();
+  await waitFor(() => expect(props.onCommitRename).toHaveBeenCalledExactlyOnceWith({ kind: "table", id: "t1" }, "Presupuesto.csv"));
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  expect(document.activeElement).toBe(next);
+});
+it("keeps invalid or rejected names editable for correction", async () => {
+  const { props } = mount({ onCommitRename: vi.fn().mockRejectedValue(new Error("Ya existe")) });
+  slowClickName("Documento Notas.md");
+  const input = screen.getByRole("textbox", { name: "Renombrar Notas" }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "  " } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByRole("alert").textContent).toContain("Escribe un nombre");
+  expect(props.onCommitRename).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "Resumen" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Error: Ya existe");
+  await waitFor(() => expect(input.disabled).toBe(false));
+  expect(input.value).toBe("Resumen");
+  expect(document.activeElement).toBe(input);
+});
+it("uses the folder action for inline folder renaming", async () => {
+  const { props } = mount();
+  slowClickName("Carpeta Datos");
+  const input = screen.getByRole("textbox", { name: "Renombrar Datos" });
+  fireEvent.change(input, { target: { value: "Datos nuevos" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  expect(props.onAction).toHaveBeenCalledWith({ kind: "renameFolder", folderId: "data", name: "Datos nuevos" });
+  expect(props.onCommitRename).not.toHaveBeenCalled();
+});
+it("does not rename on a fast double-click, keyboard activation, or a click after dragging", () => {
+  const view = mount({ project: flatProject() });
+  const item = screen.getByRole("treeitem", { name: "Tabla Ventas.csv" });
+  const label = item.querySelector(".project-tree-name")!;
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  fireEvent.click(label, { detail: 1 });
+  now.mockReturnValue(1100);fireEvent.click(label, { detail: 2 });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  now.mockReturnValue(1800);fireEvent.click(label, { detail: 1 });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const data = transfer();
+  fireEvent.dragStart(item, { dataTransfer: data });fireEvent.dragEnd(item, { dataTransfer: data });
+  now.mockReturnValue(2500);fireEvent.click(label, { detail: 1 });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  now.mockReturnValue(3200);fireEvent.click(item, { detail: 0 });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  view.rerender(<ProjectExplorer {...view.props} disabled />);
+  slowClickName("Tabla Ventas.csv");
+  expect(screen.queryByRole("textbox")).toBeNull();
 });

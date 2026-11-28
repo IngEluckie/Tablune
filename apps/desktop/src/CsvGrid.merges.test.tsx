@@ -33,6 +33,13 @@ it("sends combine/center/split as revision checked table edits",async()=>{
  await act(async()=>{document.dispatchEvent(new CustomEvent("tablune-grid-command",{detail:{documentId:1,command:"split"}}));});
  expect(onApplyEdit).toHaveBeenLastCalledWith({kind:"unmergeCells",range:merge},{documentId:1,revision:0});
 });
+it.each([["Enter",3,0],["Tab",0,3]] as const)("commits a merged cell with %s and advances past the merged region",async(key,row,column)=>{
+ const {viewport,onSelectionChange,onApplyEdit}=mount();
+ fireEvent.keyDown(viewport,{key:"F2"});const editor=await screen.findByLabelText("Edit cell");
+ fireEvent.change(editor,{target:{value:"Nuevo título"}});fireEvent.keyDown(editor,{key});
+ expect(onSelectionChange.mock.lastCall![0]).toMatchObject({anchor:{row,column},focus:{row,column},mode:"cells"});
+ await waitFor(()=>expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({kind:"setSheetCells",cells:[{row:0,column:0,value:"Nuevo título"}]}));
+});
 
 it("copies and pastes complete merged blocks with their range in one edit",async()=>{
  const info=(row:number,column:number)=>({row,column,source:row===0&&column===0?"Title":"",display:row===0&&column===0?"Title":"",formula:false,cellType:"auto" as const,pending:false,error:null});

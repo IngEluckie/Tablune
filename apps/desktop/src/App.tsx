@@ -7,7 +7,7 @@ import RibbonHeader from "./RibbonHeader";
 import DocumentActions from "./DocumentActions";
 import ProjectSidebar from "./ProjectSidebar";
 import ProjectExplorer from "./ProjectExplorer";
-import { projectEntries, projectItemPath } from "./projectTree";
+import { projectEntries, projectEntryRenameLabel, projectEntryRenamedName, projectItemPath } from "./projectTree";
 import ProjectTabs from "./ProjectTabs";
 import ProjectFunctionsEditor from "./ProjectFunctionsEditor";
 import ProjectScriptEditor from "./ProjectScriptEditor";
@@ -24,6 +24,7 @@ export default function App() {
   const w = useWorkspace();
   const [ribbonTarget, setRibbonTarget] = useState<HTMLDivElement | null>(null);
   const [theme, setTheme] = useState(readThemePreference);
+  const [presentingCanvas, setPresentingCanvas] = useState<string | null>(null);
   const [nameRequest, setNameRequest] = useState<{
     title: string;
     value: string;
@@ -34,11 +35,20 @@ export default function App() {
       setNameRequest({ title, value, resolve }),
     );
   const project = w.workspace.projects?.find((p) => p.projectId === w.space);
+  const activeTab = project ? w.selected[project.projectId] : null;
+  const activeCanvas = project?.standaloneCanvas ? project.canvases?.[0]
+    : activeTab?.kind === "canvas" ? project?.canvases?.find(doc => doc.id === activeTab.id) : undefined;
+  const activeCanvasKey = project && activeCanvas ? `${project.projectId}:${activeCanvas.id}` : null;
+  const presentationOpen = presentingCanvas !== null && presentingCanvas === activeCanvasKey && w.closeRequest === null && !nameRequest;
+  useEffect(() => {
+    if (presentingCanvas !== null && !presentationOpen) setPresentingCanvas(null);
+  }, [presentingCanvas, presentationOpen]);
+  const endPresentation = () => setPresentingCanvas(null);
   useEffect(() => {
     const saveShortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s" || w.space === "home") return;
       event.preventDefault();
-      if (w.busy || w.closeRequest !== null) return;
+      if (w.busy || w.closeRequest !== null || presentationOpen) return;
       const operation = typeof w.space === "number" ? () => w.saveProjectById(w.space as number, event.shiftKey)
         : w.space === "csv" ? () => w.saveCsv(w.selectedCsv, event.shiftKey)
         : () => w.selectedMarkdown ? w.saveMarkdown(w.selectedMarkdown, event.shiftKey) : Promise.resolve(false);
@@ -169,40 +179,30 @@ export default function App() {
       return false;
     }
   };
-  const renameItem = (p: ProjectSummary, tab: ProjectTab) =>
-    w.guard(async () => {
-      const table = p.tables.find((t) => t.id === tab.id);
-      const script = p.scripts.find((s) => s.id === tab.id);
-      if (tab.kind === "canvas") {
-        const name = await requestName("Renombrar lienzo", p.canvases?.find(c=>c.id===tab.id)?.name ?? "");
-        if (name) await w.perform(p.projectId,{kind:"renameCanvas",canvasId:tab.id,name});
-        return;
-      }
-      if (tab.kind === "markdown") {
-        const doc = p.markdown?.find(d => d.id === tab.id);
-        const name = await requestName("Rename document", doc?.name ?? "");
-        if (name) await w.actMarkdown(p.projectId, tab.id, { kind: "rename", name });
-        return;
-      }
-      const name = await requestName(
-        tab.kind === "table" ? "Rename table" : "Rename script",
-        table?.document.displayName ?? script?.name ?? "",
-      );
-      if (!name) return;
-      if (table)
-        await w.perform(p.projectId, {
-          kind: "renameTable",
-          tableId: table.id,
-          name,
-        });
-      else if (script) {
-        w.editScript(p.projectId, script.id, {
-          ...(w.drafts[`${p.projectId}:${script.id}`] ?? script),
-          name,
-        });
-        await w.flushDrafts();
-      }
-    });
+  const commitItemName = async (projectId: number, tab: ProjectTab, value: string) => {
+    await flushCellEdits();
+    await w.flushDrafts();
+    const current = w.workspaceRef.current.projects?.find(p => p.projectId === projectId);
+    const entry = current && projectEntries(current).find(e => e.id === tab.id && e.kind === tab.kind);
+    if (!entry) throw new Error("El elemento ya no existe");
+    const name = projectEntryRenamedName(entry, value);
+    if (name === entry.name) return;
+    if (tab.kind === "markdown") await w.actMarkdown(projectId, tab.id, { kind: "rename", name });
+    else if (tab.kind === "canvas") await w.perform(projectId, { kind: "renameCanvas", canvasId: tab.id, name });
+    else if (tab.kind === "table") await w.perform(projectId, { kind: "renameTable", tableId: tab.id, name });
+    else if (tab.kind === "script") {
+      const script = current!.scripts.find(s => s.id === tab.id)!;
+      w.editScript(projectId, script.id, { ...script, name });
+      await w.flushDrafts();
+    }
+  };
+  const renameItem = (p: ProjectSummary, tab: ProjectTab) => w.guard(async () => {
+    const entry = projectEntries(p).find(e => e.id === tab.id && e.kind === tab.kind);
+    if (!entry) return;
+    const title = tab.kind === "markdown" ? "Rename document" : tab.kind === "canvas" ? "Renombrar lienzo" : tab.kind === "table" ? "Rename table" : "Rename script";
+    const name = await requestName(title, projectEntryRenameLabel(entry));
+    if (name) await commitItemName(p.projectId, tab, name);
+  });
   const deleteItem = (p: ProjectSummary, tab: ProjectTab) =>
     w.guard(async () => {
       if (
@@ -276,7 +276,6 @@ export default function App() {
     ? w.workspace.documents.length > 0
     : Boolean(project?.tables.some((t) => w.selected[project.projectId]?.kind === "table" && w.selected[project.projectId]?.id === t.id));
   const saveTargetId = project ? `project:${project.projectId}` : w.space === "csv" && w.selectedCsv ? `csv:${w.selectedCsv}` : w.space === "markdown" && w.selectedMarkdown ? `markdown:${w.selectedMarkdown}` : null;
-  const activeTab = project ? w.selected[project.projectId] : null;
   const activeEditorId = project && activeTab ? activeTab.kind === "table"
     ? `table:${project.tables.find(t => t.id === activeTab.id)?.document.documentId}`
     : activeTab.kind === "canvas" ? `canvas:${project.projectId}:${activeTab.id}`
@@ -319,7 +318,7 @@ export default function App() {
             ))}
           </select>
         </label>
-        {saveTargetId && <DocumentActions coordinator={w.saves} targetId={saveTargetId} editorId={activeEditorId} disabled={w.busy || w.closeRequest !== null} />}
+        {saveTargetId && <DocumentActions coordinator={w.saves} targetId={saveTargetId} editorId={activeEditorId} disabled={w.busy || w.closeRequest !== null || presentationOpen} />}
       </>);
   const fileActions = (<>
         {project && (
@@ -402,6 +401,9 @@ export default function App() {
           tableAvailable={false}
           navigation={navigation}
           fileActions={fileActions}
+          busy={w.busy}
+          mutationsLocked={w.closeRequest !== null || !!nameRequest}
+          onPresentCanvas={activeCanvasKey === null ? undefined : () => setPresentingCanvas(activeCanvasKey)}
           theme={theme}
           onThemeChange={changeTheme}
         />}
@@ -634,7 +636,9 @@ export default function App() {
                     ));
           if(p.standaloneCanvas) return <section key={p.projectId} className="standalone-canvas space-pane" hidden={w.space!==p.projectId}>
             <div className="markdown-file-actions"><strong>{p.path?.split(/[\\/]/).at(-1) ?? p.name}{p.dirty || hasDrafts(p.projectId) ? " •" : ""}</strong><button disabled={locked} onClick={()=>void saveProject(p)}>Save canvas</button><button disabled={locked} onClick={()=>void saveProject(p,true)}>Save as…</button><button disabled={locked} onClick={()=>void w.guard(()=>w.requestClose(p.projectId))}>Close canvas</button></div>
-            {p.canvases?.map(doc=><Suspense key={doc.id} fallback={<p>Cargando lienzo…</p>}><CanvasEditor document={doc} value={w.canvasDrafts[`${p.projectId}:${doc.id}`]??doc.content} project={p} active={w.space===p.projectId} disabled={locked||w.closeRequest!==null} onChange={content=>w.editCanvas(p.projectId,doc.id,content)} onOpen={()=>{}} onError={w.report}/></Suspense>)}
+            {p.canvases?.map(doc=><Suspense key={doc.id} fallback={<p>Cargando lienzo…</p>}><CanvasEditor document={doc} value={w.canvasDrafts[`${p.projectId}:${doc.id}`]??doc.content} project={p} active={w.space===p.projectId} disabled={locked||w.closeRequest!==null}
+              onClosePresentation={presentationOpen && presentingCanvas === `${p.projectId}:${doc.id}` ? endPresentation : undefined}
+              onChange={content=>w.editCanvas(p.projectId,doc.id,content)} onOpen={()=>{}} onError={w.report}/></Suspense>)}
           </section>;
           return (
             <section
@@ -725,6 +729,7 @@ export default function App() {
                     else void importMarkdown(p.projectId, folderId);
                   }}
                   onRename={tab => void renameItem(p, tab)}
+                  onCommitRename={(tab, name) => commitItemName(p.projectId, tab, name)}
                   onDelete={tab => void deleteItem(p, tab)}
                   onExport={tab => void exportItem(p, tab)}
                   onDuplicate={tableId => void w.guard(async () => {
@@ -769,6 +774,7 @@ export default function App() {
                 {p.canvases?.map(doc => <div className="canvas-pane" hidden={active?.kind!=="canvas" || active.id!==doc.id} key={doc.id}>
                   <Suspense fallback={<p>Cargando lienzo…</p>}><CanvasEditor document={doc} value={w.canvasDrafts[`${p.projectId}:${doc.id}`] ?? doc.content} project={p}
                     active={w.space===p.projectId && active?.kind==="canvas" && active.id===doc.id} disabled={locked || w.closeRequest!==null}
+                    onClosePresentation={presentationOpen && presentingCanvas === `${p.projectId}:${doc.id}` ? endPresentation : undefined}
                     onChange={content=>w.editCanvas(p.projectId,doc.id,content)} onOpen={target=>w.openTab(p.projectId,{kind:target.kind,id:target.id},"main")} onError={w.report}/></Suspense>
                 </div>)}
                 {p.markdown?.map(doc => markdownPane(doc, p.projectId, active?.kind === "markdown" && active.id === doc.id))}

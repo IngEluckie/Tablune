@@ -124,12 +124,7 @@ pub(super) fn put_style(styles: &mut BTreeMap<String, CellStyle>, key: String, s
 }
 impl DocumentSession {
     pub(super) fn style_source_row(&self, view_row: usize) -> Option<usize> {
-        self.visible_rows.get(view_row).copied().or_else(|| {
-            (self.project_id.is_some()
-                && self.view.sorts.is_empty()
-                && self.view.filters.is_empty())
-            .then_some(view_row)
-        })
+        (self.project_id.is_some()).then(|| self.source_row_for_view(view_row))
     }
     fn validate_style_range(&self, range: &CellRange) -> Result<(), String> {
         if self.project_id.is_none() {

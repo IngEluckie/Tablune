@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import DocumentActions from "./DocumentActions";
@@ -44,5 +44,59 @@ it("undoes and redoes real Python edits after a save acknowledgement without reb
   fireEvent.click(screen.getByRole("button", { name: "Redo" }));
   expect(view.state.doc.toString()).toBe("value = 2");
   expect(onChange).toHaveBeenLastCalledWith("value = 2");
+  saves.dispose();
+});
+
+it("uses an accessible icon to toggle autosave and preserves the disabled state", () => {
+  const saves = coordinator();
+  const view = render(<DocumentActions coordinator={saves} targetId="project:1" />);
+  const toggle = screen.getByRole("switch", { name: "Autoguardado" });
+  expect(toggle.tagName).toBe("BUTTON");
+  expect(toggle.textContent).toBe("");
+  expect(toggle.querySelector("svg")).toBeTruthy();
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(toggle.title).toContain("activado");
+  fireEvent.click(toggle);
+  expect(saves.status("project:1")?.enabled).toBe(false);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.title).toContain("desactivado");
+  fireEvent.click(toggle);
+  expect(saves.status("project:1")?.enabled).toBe(true);
+  view.rerender(<DocumentActions coordinator={saves} targetId="project:1" disabled />);
+  fireEvent.click(toggle);
+  expect(toggle).toHaveProperty("disabled", true);
+  expect(saves.status("project:1")?.enabled).toBe(true);
+  saves.dispose();
+});
+
+it("keeps every save state readable through labels and tooltips and retries failed saves", async () => {
+  const saves = new SaveCoordinator();
+  const save = vi.fn().mockResolvedValue(undefined);
+  const target = { id: "project:1", preferenceKey: "test", path: null as string | null, dirty: false, revision: "0", save };
+  saves.reconcile([target]);
+  render(<DocumentActions coordinator={saves} targetId="project:1" />);
+  const location = screen.getByRole("status", { name: "Pendiente de ubicación" });
+  expect(location.title).toContain("Elige una ubicación");
+  expect(location.querySelector("svg")).toBeTruthy();
+  act(() => saves.reconcile([{ ...target, path: "/tmp/test.tablune", dirty: true, revision: "1" }]));
+  const pending = screen.getByRole("status", { name: "Cambios pendientes" });
+  expect(pending.querySelector(".visually-hidden")?.textContent).toBe("Cambios pendientes");
+  let finish!: () => void;
+  const pendingSave = new Promise<void>(resolve => { finish = resolve; });
+  let operation!: Promise<void>;
+  act(() => { operation = saves.run("project:1", () => pendingSave); });
+  expect(screen.getByRole("status", { name: "Guardando…" }).querySelector(".save-icon-saving")).toBeTruthy();
+  act(() => saves.reconcile([{ ...target, path: "/tmp/test.tablune", revision: "1" }]));
+  await act(async () => { finish(); await operation; });
+  expect(screen.getByRole("status", { name: "Guardado" }).title).toBe("Guardado");
+  await act(async () => {
+    await expect(saves.run("project:1", async () => { throw new Error("Disco lleno"); })).rejects.toThrow("Disco lleno");
+  });
+  expect(screen.getByRole("status", { name: "Error al guardar" }).title).toContain("Disco lleno");
+  const retry = screen.getByRole("button", { name: "Reintentar guardado" });
+  expect(retry.textContent).toBe("");
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByRole("status", { name: "Guardado" })).toBeTruthy());
+  expect(save).toHaveBeenCalledOnce();
   saves.dispose();
 });

@@ -3320,6 +3320,7 @@ dependencies = [
 name = "tablune-desktop"
 version = "0.5.0"
 dependencies = [
+ "getrandom 0.3.4",
  "image",
  "libc",
  "objc2-app-kit",

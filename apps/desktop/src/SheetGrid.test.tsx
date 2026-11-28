@@ -215,6 +215,31 @@ it("edits the formula source while the cell displays its result", async () => {
     }),
   );
 });
+it.each([
+  ["Enter", false, "A2"], ["Tab", false, "B1"],
+])("saves the formula bar and advances with %s", async (key, shiftKey, address) => {
+  const { container, onApplyEdit } = mount();
+  const bar = screen.getByLabelText("Formula bar");
+  await waitFor(() => expect(bar).toHaveProperty("value", "=B1+C1"));
+  fireEvent.focus(bar);
+  fireEvent.change(bar, { target: { value: "=1+2" } });
+  expect(fireEvent.keyDown(bar, { key, shiftKey })).toBe(false);
+  fireEvent.blur(bar);
+  await waitFor(() => expect(screen.getByLabelText("Cell address").textContent).toBe(address));
+  expect(document.activeElement).toBe(container.querySelector(".grid-viewport"));
+  await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({ kind: "setSheetCells", cells: [{ row: 0, column: 0, value: "=1+2" }] }));
+});
+it("does not confirm or move when Enter accepts IME composition in the formula bar", async () => {
+  const { onApplyEdit } = mount();
+  const bar = screen.getByLabelText("Formula bar");
+  await waitFor(() => expect(bar).toHaveProperty("value", "=B1+C1"));
+  fireEvent.focus(bar);
+  fireEvent.change(bar, { target: { value: "Texto" } });
+  fireEvent.keyDown(bar, { key: "Enter", isComposing: true });
+  expect(screen.getByLabelText("Cell address").textContent).toBe("A1");
+  expect(bar).toHaveProperty("value", "Texto");
+  expect(onApplyEdit).not.toHaveBeenCalled();
+});
 it("keeps the editor and its text when the workspace remembers the selected cell", async () => {
   const onApplyEdit = vi.fn(async () => {});
   const onError = vi.fn();

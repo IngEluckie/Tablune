@@ -2,6 +2,8 @@
 use super::*;
 #[path = "project_archive.rs"]
 mod archive;
+#[path = "mcp_bridge.rs"]
+pub mod bridge;
 #[path = "canvas.rs"]
 pub mod canvas;
 #[path = "project_tree.rs"]

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyProjectDrop, entryAncestors, moveDestinations, projectDrop, projectEntries, projectEntryLabel, projectItemPath, visibleProjectEntries, type ProjectEntry } from "./projectTree";
+import { applyProjectDrop, entryAncestors, moveDestinations, projectDrop, projectEntries, projectEntryLabel, projectEntryRenameLabel, projectEntryRenamedName, projectItemPath, visibleProjectEntries, type ProjectEntry } from "./projectTree";
 import type { ProjectSummary } from "./types";
 
 const entries: ProjectEntry[] = [
@@ -46,6 +46,24 @@ it("orders siblings by stable ID, preserves nested trees, and appends new items 
   const added: ProjectEntry = { id: "new", name: "AAA.csv", kind: "table", parentId: "a" };
   expect(visibleProjectEntries([...renamed, added], new Set(["a", "b"]), order).map(e => e.id)).toEqual(["a", "d", "b", "t", "s", "new", "c"]);
   expect(visibleProjectEntries(entries.filter(e => e.id !== "d"), new Set(["a"]), order).map(e => e.id)).toEqual(["a", "b", "s", "c"]);
+});
+it("edits the base name and preserves the actual extension without duplicating typed suffixes", () => {
+  for (const [kind, name, label, value, expected] of [
+    ["markdown", "Notas.md", "Notas", " Resumen ", "Resumen.md"],
+    ["markdown", "Notas.MD", "Notas", "Resumen.md", "Resumen.MD"],
+    ["markdown", "Notas.markdown", "Notas", "Resumen.md", "Resumen.markdown"],
+    ["table", "Ventas.csv", "Ventas", "Presupuesto", "Presupuesto.csv"],
+    ["table", "Ventas.CSV", "Ventas", "Presupuesto.csv", "Presupuesto.CSV"],
+    ["table", "Table", "Table", "Presupuesto", "Presupuesto"],
+    ["script", "Clean.py", "Clean", "Prepare", "Prepare.py"],
+    ["folder", "Datos.md", "Datos.md", "Resumen", "Resumen"],
+  ] as const) {
+    const entry = { id: "stable", kind, name, parentId: null };
+    expect(projectEntryRenameLabel(entry)).toBe(label);
+    expect(projectEntryRenamedName(entry, value)).toBe(expected);
+  }
+  expect(() => projectEntryRenamedName(entries[3], "  ")).toThrow("Escribe un nombre");
+  expect(() => projectEntryRenamedName(entries[3], ".md")).toThrow("Escribe un nombre");
 });
 it("resolves before, after, folder, and root drops while rejecting cycles and no-ops", () => {
   expect(projectDrop(entries, {}, "s", "d", "after")).toEqual({ parentId: "a", itemIds: ["b", "d", "s"] });

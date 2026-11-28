@@ -271,7 +271,7 @@ fn publish_sheet(
     }
     s.sheet.functions_revision = functions_revision;
     s.calculation_revision += 1;
-    s.rebuild_view();
+    // Publishing results must not move or hide a row while the user is entering its cells.
     Ok(true)
 }
 

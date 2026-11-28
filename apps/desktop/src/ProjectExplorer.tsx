@@ -1,6 +1,6 @@
-import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { applyProjectDrop, entryAncestors, moveDestinations, projectDrop, projectEntries, projectEntryLabel, projectEntryPaths, visibleProjectEntries, type ProjectDropPosition, type ProjectEntry, type ProjectEntryKind, type ProjectEntryOrder } from "./projectTree";
+import { applyProjectDrop, entryAncestors, moveDestinations, projectDrop, projectEntries, projectEntryLabel, projectEntryRenameLabel, projectEntryRenamedName, projectEntryPaths, visibleProjectEntries, type ProjectDropPosition, type ProjectEntry, type ProjectEntryKind, type ProjectEntryOrder } from "./projectTree";
 import type { ProjectAction, ProjectSummary } from "./types";
 import type { ProjectTab } from "./useWorkspace";
 
@@ -8,6 +8,7 @@ const DRAG_TYPE = "application/x-tablune-project-item";
 const labels = { folder: "Carpeta", table: "Tabla", markdown: "Documento", script: "Script", canvas: "Lienzo" };
 type Dialog = { kind: "create" | "rename" | "move"; id: string | null; parentId: string | null };
 type DropTarget = { id: string | null; position: ProjectDropPosition };
+type InlineRename = { id: string; value: string };
 function readState(key: string): { expanded: string[]; selected: string | null; order: ProjectEntryOrder; restored: boolean } {
   try {
     const state = JSON.parse(localStorage.getItem(key) ?? "null");
@@ -22,7 +23,7 @@ function readState(key: string): { expanded: string[]; selected: string | null; 
 function ItemIcon({ kind, open }: { kind: ProjectEntryKind; open?: boolean }) {
   return kind === "folder" ? <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d={open ? "M2 7V4.5h6l2 2h7v2M2 8.5h16l-2 7H3z" : "M2 5h6l2 2h7v9H2z"} /></svg> : <span aria-hidden="true">{kind === "canvas" ? "◇" : kind === "table" ? "▤" : kind === "markdown" ? "▧" : "⌘"}</span>;
 }
-export default function ProjectExplorer({ project, active, editor, disabled, onAction, onOpen, onCreate, onImport, onRename, onDelete, onExport, onDuplicate, onFunctions }: {
+export default function ProjectExplorer({ project, active, editor, disabled, onAction, onOpen, onCreate, onImport, onRename, onCommitRename, onDelete, onExport, onDuplicate, onFunctions }: {
   project: ProjectSummary;
   active?: ProjectTab | null;
   editor?: ProjectTab | null;
@@ -32,6 +33,7 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
   onCreate: (kind: Exclude<ProjectEntryKind, "folder">, parentId: string | null) => void;
   onImport: (kind: Exclude<ProjectEntryKind, "folder">, parentId: string | null) => void;
   onRename: (tab: ProjectTab) => void;
+  onCommitRename: (tab: ProjectTab, name: string) => Promise<void>;
   onDelete: (tab: ProjectTab) => void;
   onExport: (tab: ProjectTab) => void;
   onDuplicate: (tableId: string) => void;
@@ -49,6 +51,10 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [renaming, setRenaming] = useState<InlineRename | null>(null);
+  const renameRef = useRef<InlineRename | null>(null), renameField = useRef<HTMLInputElement>(null);
+  const renamePending = useRef(false), focusAfterRename = useRef<string | null>(null);
+  const lastNameClick = useRef<{ id: string; time: number } | null>(null);
   const draggedId = useRef<string | null>(null);
   const treeRef = useRef<HTMLDivElement>(null), menuRef = useRef<HTMLDivElement>(null), fieldRef = useRef<HTMLInputElement>(null);
   const entries = useMemo(() => projectEntries(project), [project]);
@@ -83,6 +89,10 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
   }, [key, expanded, selected, order]);
   useEffect(() => { if (dialog) fieldRef.current?.focus(); }, [dialog]);
   useEffect(() => {
+    if (renaming && !working) { renameField.current?.focus(); renameField.current?.select(); }
+    else if (!renaming && focusAfterRename.current) { focusItem(focusAfterRename.current); focusAfterRename.current = null; }
+  }, [renaming?.id, working]);
+  useEffect(() => {
     if (!menu) return;
     menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
     const close = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
@@ -92,6 +102,40 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
   const toggle = (id: string, open?: boolean) => setExpanded(current => { const next = new Set(current); (open ?? !next.has(id)) ? next.add(id) : next.delete(id); return next; });
   const focusItem = (id: string) => treeRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${id}"]`)?.focus();
   const openEntry = (entry: ProjectEntry) => { setSelected(entry.id); if (entry.kind === "folder") toggle(entry.id); else onOpen({ kind: entry.kind, id: entry.id }); };
+  const updateRename = (next: InlineRename | null) => { renameRef.current = next; setRenaming(next); };
+  const finishRename = (id: string, restoreFocus = true) => { focusAfterRename.current = restoreFocus ? id : null; updateRename(null); lastNameClick.current = null; };
+  const clickEntry = (event: MouseEvent, entry: ProjectEntry) => {
+    const onName = event.target instanceof Element && event.target.closest(".project-tree-name");
+    const previous = lastNameClick.current;
+    const time = performance.now();
+    if (!locked && onName && event.detail === 1) {
+      // Two distinct clicks rename; the second click of a normal double-click does not.
+      if (selected === entry.id && previous?.id === entry.id && time - previous.time >= 500) {
+        lastNameClick.current = null; setError(""); setMenu(null);
+        updateRename({ id: entry.id, value: projectEntryRenameLabel(entry) });
+        return;
+      }
+      lastNameClick.current = { id: entry.id, time };
+    } else lastNameClick.current = null;
+    openEntry(entry);
+  };
+  const commitRename = async (restoreFocus = false) => {
+    const draft = renameRef.current;
+    if (!draft || locked || renamePending.current) return;
+    const entry = entries.find(e => e.id === draft.id);
+    if (!entry) { finishRename(draft.id, restoreFocus); return; }
+    let name: string;
+    try { name = projectEntryRenamedName(entry, draft.value); }
+    catch (e) { setError(String(e)); renameField.current?.focus(); return; }
+    if (name === entry.name) { finishRename(entry.id, restoreFocus); return; }
+    renamePending.current = true; setWorking(true); setError("");
+    try {
+      if (entry.kind === "folder") await onAction({ kind: "renameFolder", folderId: entry.id, name });
+      else await onCommitRename({ kind: entry.kind, id: entry.id }, name);
+      finishRename(entry.id, restoreFocus);
+    } catch (e) { setError(String(e)); }
+    finally { renamePending.current = false; setWorking(false); }
+  };
   const startDialog = (kind: Dialog["kind"], entry: ProjectEntry | undefined) => {
     setError(""); setMenu(null); setValue(kind === "create" ? "Nueva carpeta" : kind === "rename" ? entry?.name ?? "" : entry?.parentId ?? "");
     setDialog({ kind, id: entry?.id ?? null, parentId });
@@ -137,6 +181,7 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
     if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
   };
   const keyboard = (event: KeyboardEvent, entry: ProjectEntry) => {
+    lastNameClick.current = null;
     const index = visible.findIndex(e => e.id === entry.id);
     let next: string | undefined;
     if (event.key === "ArrowDown") next = visible[Math.min(index + 1, visible.length - 1)]?.id;
@@ -174,13 +219,24 @@ export default function ProjectExplorer({ project, active, editor, disabled, onA
     <div className="project-explorer-tree" ref={treeRef} role="tree" aria-label="Elementos del proyecto" onDragOver={event => { if (event.target === event.currentTarget) dragOver(event, { id: null, position: "inside" }); }} onDragLeave={dragLeave} onDrop={event => { if (event.target === event.currentTarget) void drop(event, { id: null, position: "inside" }); }}>
       {visible.map((entry, index) => <div className={`project-tree-row${selected === entry.id ? " selected" : ""}${dropTarget?.id === entry.id && dropTarget.position === "inside" ? " drop-target" : ""}`} key={entry.id} style={{ paddingLeft: entry.depth * 14 }}
         onDragOver={event => dragOver(event, rowTarget(event, entry))} onDragLeave={dragLeave} onDrop={event => void drop(event, rowTarget(event, entry))}
-        onContextMenu={event => { event.preventDefault(); if (locked) return; setSelected(entry.id); setMenu({ id: entry.id, x: event.clientX, y: event.clientY }); }}>
-        <button role="treeitem" data-entry-id={entry.id} aria-level={entry.depth + 1} aria-selected={selected === entry.id} aria-expanded={entry.kind === "folder" ? expanded.has(entry.id) : undefined}
+        onContextMenu={event => { if (event.target instanceof HTMLInputElement) return; event.preventDefault(); if (locked) return; setSelected(entry.id); setMenu({ id: entry.id, x: event.clientX, y: event.clientY }); }}>
+        <button hidden={renaming?.id === entry.id} role="treeitem" data-entry-id={entry.id} aria-level={entry.depth + 1} aria-selected={selected === entry.id} aria-expanded={entry.kind === "folder" ? expanded.has(entry.id) : undefined}
           tabIndex={tabStop === entry.id ? 0 : -1} title={path(entry.id)} aria-label={`${labels[entry.kind]} ${entry.name}`} draggable={!locked}
-          onDragStart={event => { if (locked) { event.preventDefault(); return; } setMenu(null); draggedId.current = entry.id; event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ projectId: project.projectId, id: entry.id })); event.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => { draggedId.current = null; setDropTarget(null); }}
-          onClick={() => openEntry(entry)} onKeyDown={event => keyboard(event, entry)}>
+          onDragStart={event => { if (locked) { event.preventDefault(); return; } lastNameClick.current = null; setMenu(null); draggedId.current = entry.id; event.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ projectId: project.projectId, id: entry.id })); event.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => { draggedId.current = null; setDropTarget(null); }}
+          onClick={event => clickEntry(event, entry)} onKeyDown={event => keyboard(event, entry)}>
           <span className="project-tree-chevron" aria-hidden="true">{entry.kind === "folder" ? expanded.has(entry.id) ? "⌄" : "›" : ""}</span><ItemIcon kind={entry.kind} open={expanded.has(entry.id)} /><span className="project-tree-name">{projectEntryLabel(entry)}</span>
         </button>
+        {renaming?.id === entry.id && <div className="project-tree-rename" role="treeitem" aria-level={entry.depth + 1} aria-selected="true">
+          <span className="project-tree-chevron" aria-hidden="true">{entry.kind === "folder" ? expanded.has(entry.id) ? "⌄" : "›" : ""}</span><ItemIcon kind={entry.kind} open={expanded.has(entry.id)} />
+          <input ref={renameField} aria-label={`Renombrar ${projectEntryLabel(entry)}`} value={renaming.value} maxLength={240} disabled={locked}
+            onChange={event => updateRename({ id: entry.id, value: event.target.value })} onBlur={() => void commitRename()}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter") { event.preventDefault(); void commitRename(true); }
+              else if (event.key === "Escape" && !renamePending.current) { event.preventDefault(); finishRename(entry.id); setError(""); }
+            }} />
+        </div>}
         <button className="project-tree-options" aria-label={`Opciones de ${entry.name}`} aria-haspopup="menu" disabled={locked} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setSelected(entry.id); setMenu({ id: entry.id, x: r.left, y: r.bottom }); }}>⋯</button>
         {dropTarget && dropTarget.position !== "inside" && index === indicatorIndex && <span aria-hidden="true" className={`project-tree-insertion ${dropTarget.position}`} style={{ left: visible[dropIndex].depth * 14 }} />}
       </div>)}
