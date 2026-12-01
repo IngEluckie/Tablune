@@ -2,6 +2,7 @@
 
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./CsvWorkspace";
 import { flushCellEdits } from "./CsvGrid";
@@ -15,12 +16,13 @@ import {
   newSession,
   openSession,
   recoveryAvailable,
+  redoSession,
   reorderWorkspace,
   saveSession,
   setSessionView,
   undoSession,
 } from "./ipc";
-import type { DocumentSummary, EditCommand, GridSizingState, GridViewportState, SelectionRange } from "./types";
+import type { DocumentSummary, EditCommand, GridViewportState, SelectionRange } from "./types";
 
 const nativeWindow = vi.hoisted(() => ({
   closeHandler: null as null | ((event: { preventDefault: () => void }) => Promise<void>),
@@ -77,6 +79,7 @@ vi.mock("./RibbonHeader", () => ({
     onNew: () => void;
     onOpen: () => void;
     onUndo: () => void;
+    onRedo: () => void;
     mutationsLocked?: boolean;
     canDuplicate: boolean;
     onDuplicate: () => void;
@@ -92,6 +95,7 @@ vi.mock("./RibbonHeader", () => ({
       <button onClick={props.onNew}>New CSV</button>
       <button onClick={props.onOpen}>Open CSV</button>
       <button onClick={props.onUndo}>Undo</button>
+      <button onClick={props.onRedo}>Redo</button>
       <button onClick={props.onDuplicate} disabled={!props.canDuplicate}>Duplicar</button>
       <button onClick={props.onResetCellSizing} disabled={!props.hasCustomSizing}>Reset Cell Size</button>
       <button onClick={props.onToggleExplorer} disabled={props.mutationsLocked}>Explore Panel</button>
@@ -107,32 +111,41 @@ vi.mock("./CsvGrid", () => ({
     summary: DocumentSummary;
     initialSelection: SelectionRange;
     initialViewport: GridViewportState;
-    initialSizing: GridSizingState;
     readOnly?: boolean;
     onSelectionChange: (selection: SelectionRange) => void;
     onViewportChange: (viewport: GridViewportState) => void;
-    onSizingChange: (sizing: GridSizingState) => void;
     onApplyEdit: (command: EditCommand) => Promise<void>;
-  }) => (
+  }) => {
+    useEffect(() => {
+      const reset = (event: Event) => {
+        const { command, documentId } = (event as CustomEvent<{ command: string; documentId: number }>).detail;
+        if (command === "resetGridSizing" && documentId === props.summary.documentId) {
+          void props.onApplyEdit({ kind: "resetGridSizing" });
+        }
+      };
+      document.addEventListener("tablune-grid-command", reset);
+      return () => document.removeEventListener("tablune-grid-command", reset);
+    }, [props.onApplyEdit, props.summary.documentId]);
+    return (
     <div
       data-testid="grid"
       data-document-id={props.summary.documentId}
       data-selection-row={props.initialSelection.focus.row}
       data-scroll-top={props.initialViewport.scrollTop}
-      data-column-width={props.initialSizing.columnWidths[2] ?? ""}
-      data-row-height={props.initialSizing.rowHeights[7] ?? ""}
+      data-column-width={props.summary.gridSizing?.columnWidths[2] ?? ""}
+      data-row-height={props.summary.gridSizing?.rowHeights[7] ?? ""}
       data-read-only={String(Boolean(props.readOnly))}
     >
       <button onClick={() => {
         props.onSelectionChange({ anchor: { row: 7, column: 2 }, focus: { row: 7, column: 2 }, mode: "cells" });
         props.onViewportChange({ scrollTop: 180, scrollLeft: 90 });
-        props.onSizingChange({ columnWidths: { 2: 240 }, rowHeights: { 7: 60 } });
       }}>Set grid state</button>
       <button onClick={() => void props.onApplyEdit({ kind: "insertRows", index: 0, count: 1 })}>Insert rows from grid</button>
       <button onClick={() => void props.onApplyEdit({ kind: "insertColumns", index: 0, count: 1 })}>Insert columns from grid</button>
       <button onClick={() => void props.onApplyEdit({ kind: "setCells", cells: [{ row: 0, column: 0, value: "Edited" }] })}>Edit cell from grid</button>
     </div>
-  ),
+    );
+  },
   normalizeSelection: () => ({ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }),
 }));
 vi.mock("./SearchBar", () => ({ default: () => null }));
@@ -289,7 +302,7 @@ describe("App multidocument tabs", () => {
 
   it("restores selection and viewport when returning to a tab", async () => {
     vi.mocked(getWorkspaceSummary).mockResolvedValue({
-      documents: [summary(1, "first.csv"), summary(2, "second.csv")],
+      documents: [{ ...summary(1, "first.csv"), gridSizing: { columnWidths: { 2: 240 }, rowHeights: {} } }, summary(2, "second.csv")],
     });
     render(<App />);
     await screen.findByRole("tab", { name: "first.csv" });
@@ -304,22 +317,23 @@ describe("App multidocument tabs", () => {
   });
 
   it("resets sizing only for the active tab without editing CSV data", async () => {
+    const gridSizing = { columnWidths: { 2: 240 }, rowHeights: { 7: 60 } };
+    const second = summary(2, "second.csv");
     vi.mocked(getWorkspaceSummary).mockResolvedValue({
-      documents: [summary(1, "first.csv"), summary(2, "second.csv")],
+      documents: [{ ...summary(1, "first.csv"), gridSizing }, { ...second, gridSizing }],
     });
+    vi.mocked(applySessionEdit).mockResolvedValue(second);
     render(<App />);
     await screen.findByRole("tab", { name: "first.csv" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Set grid state" }));
     expect((screen.getByRole("button", { name: "Reset Cell Size" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("tab", { name: "second.csv" }));
-    fireEvent.click(screen.getByRole("button", { name: "Set grid state" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset Cell Size" }));
 
+    await waitFor(() => expect(applySessionEdit).toHaveBeenCalledExactlyOnceWith(2, { kind: "resetGridSizing" }, 0));
     expect(screen.getByTestId("grid").getAttribute("data-column-width")).toBe("");
     expect(screen.getByTestId("grid").getAttribute("data-row-height")).toBe("");
     expect((screen.getByRole("button", { name: "Reset Cell Size" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(applySessionEdit).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("tab", { name: "first.csv" }));
     expect(screen.getByTestId("grid").getAttribute("data-column-width")).toBe("240");
@@ -327,8 +341,11 @@ describe("App multidocument tabs", () => {
   });
 
   it("invalidates only the affected sizing axis after structural edits", async () => {
-    const first = summary(1, "first.csv");
-    vi.mocked(applySessionEdit).mockResolvedValue({ ...first, revision: 1, dirty: true });
+    const first = { ...summary(1, "first.csv"), gridSizing: { columnWidths: { 2: 240 }, rowHeights: { 7: 60 } } };
+    vi.mocked(applySessionEdit)
+      .mockResolvedValueOnce({ ...first, revision: 1, dirty: true, gridSizing: { columnWidths: { 2: 240 }, rowHeights: {} } })
+      .mockResolvedValueOnce({ ...first, revision: 2, dirty: true, gridSizing: { columnWidths: {}, rowHeights: {} } });
+    vi.mocked(getWorkspaceSummary).mockResolvedValue({ documents: [first] });
     render(<App />);
     await screen.findByRole("tab", { name: "first.csv" });
     fireEvent.click(screen.getByRole("button", { name: "Set grid state" }));
@@ -343,7 +360,7 @@ describe("App multidocument tabs", () => {
   });
 
   it("keeps custom row heights when a cell is edited in a sorted view", async () => {
-    const first = { ...summary(1, "first.csv"), sortCount: 1 };
+    const first = { ...summary(1, "first.csv"), sortCount: 1, gridSizing: { columnWidths: {}, rowHeights: { 7: 60 } } };
     vi.mocked(getWorkspaceSummary).mockResolvedValue({ documents: [first] });
     vi.mocked(applySessionEdit).mockResolvedValue({ ...first, revision: 1, dirty: true });
     render(<App />);
@@ -370,18 +387,21 @@ describe("App multidocument tabs", () => {
     expect(applySessionEdit).not.toHaveBeenCalled();
   });
 
-  it("clears both sizing axes after undo", async () => {
-    const first = summary(1, "first.csv");
-    vi.mocked(undoSession).mockResolvedValue(first);
+  it("shows the previous sizes on Undo and the group sizes on Redo", async () => {
+    const first = { ...summary(1, "first.csv"), gridSizing: { columnWidths: { 2: 225, 3: 250 }, rowHeights: { 7: 60 } } };
+    vi.mocked(getWorkspaceSummary).mockResolvedValue({ documents: [first] });
+    vi.mocked(undoSession).mockResolvedValue({ ...first, gridSizing: { columnWidths: { 2: 180, 3: 200 }, rowHeights: { 7: 60 } } });
+    vi.mocked(redoSession).mockResolvedValue(first);
     render(<App />);
     await screen.findByRole("tab", { name: "first.csv" });
-    fireEvent.click(screen.getByRole("button", { name: "Set grid state" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-
-    await waitFor(() => expect(undoSession).toHaveBeenCalledWith(1));
-    expect(screen.getByTestId("grid").getAttribute("data-row-height")).toBe("");
-    expect(screen.getByTestId("grid").getAttribute("data-column-width")).toBe("");
+    await waitFor(() => expect(screen.getByTestId("grid").getAttribute("data-column-width")).toBe("180"));
+    expect(undoSession).toHaveBeenCalledExactlyOnceWith(1);
+    expect(screen.getByTestId("grid").getAttribute("data-row-height")).toBe("60");
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    await waitFor(() => expect(screen.getByTestId("grid").getAttribute("data-column-width")).toBe("225"));
+    expect(redoSession).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it("propagates the complete tab order to the workspace", async () => {

@@ -48,7 +48,6 @@ import type {
   DocumentId,
   DocumentSummary,
   EditCommand,
-  GridSizingState,
   GridViewportState,
   SearchMatch,
   SelectionRange,
@@ -90,7 +89,6 @@ interface TabUiState {
   view: ViewState;
   selection: SelectionRange;
   viewport: GridViewportState;
-  sizing: GridSizingState;
 }
 
 type UnsavedRequest =
@@ -107,7 +105,6 @@ function emptyTabUiState(): TabUiState {
       mode: "cells",
     },
     viewport: { ...EMPTY_VIEWPORT },
-    sizing: { columnWidths: {}, rowHeights: {} },
   };
 }
 
@@ -198,8 +195,8 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
     EMPTY_SUMMARY;
   const tabUi = tabUiStates[activeDocumentId] ?? emptyTabUiState();
   const hasCustomSizing =
-    Object.keys(tabUi.sizing.columnWidths).length > 0 ||
-    Object.keys(tabUi.sizing.rowHeights).length > 0;
+    !!summary.gridSizing && (Object.keys(summary.gridSizing.columnWidths).length > 0 ||
+    Object.keys(summary.gridSizing.rowHeights).length > 0);
   const interactionsLocked =
     busy || macroOpen || unsavedRequest !== null || props.active === false;
 
@@ -286,28 +283,11 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
     [],
   );
 
-  const clearSizing = useCallback(
-    (documentId: DocumentId, axis: "rows" | "columns" | "both") => {
-      updateTabUi(documentId, (current) => ({
-        ...current,
-        sizing: {
-          columnWidths:
-            axis === "columns" || axis === "both"
-              ? {}
-              : current.sizing.columnWidths,
-          rowHeights:
-            axis === "rows" || axis === "both" ? {} : current.sizing.rowHeights,
-        },
-      }));
-    },
-    [updateTabUi],
-  );
-
   useEffect(() => {
     const applied = (event: Event) => {
       const id = (event as CustomEvent<number>).detail;
       if (documentsRef.current.some(d => d.documentId === id)) {
-        updateTabUi(id, current => ({ ...current, view: EMPTY_VIEW, sizing: { columnWidths: {}, rowHeights: {} } }));
+        updateTabUi(id, current => ({ ...current, view: EMPTY_VIEW }));
       }
     };
     window.addEventListener("tablune-job-applied", applied);
@@ -323,7 +303,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
         try {
           await flushCellEdits();
           updateDocument(await command(documentId));
-          clearSizing(documentId, "both");
         } catch (reason) {
           if (activeDocumentIdRef.current === documentId)
             setError(String(reason));
@@ -332,7 +311,7 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
       historyQueue.current = operation;
       await operation;
     },
-    [clearSizing, updateDocument],
+    [updateDocument],
   );
   const historyBinding = useEditorHistory({
     id: `table:${summary.documentId}`, scope: summary.projectId != null ? `project:${summary.projectId}` : `csv:${summary.documentId}`,
@@ -868,8 +847,8 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
   };
 
   const applyEdit = useCallback(
-    async (command: EditCommand, target?: { documentId: number; revision: number }) => {
-      if (macroOpen) return;
+    async (command: EditCommand, target?: { documentId: number; revision?: number }) => {
+      if (macroOpen && command.kind !== "resizeGrid" && command.kind !== "resetGridSizing") return;
       const documentId = target?.documentId ?? activeDocumentIdRef.current;
       const document = documentsRef.current.find(
         (candidate) => candidate.documentId === documentId,
@@ -880,18 +859,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
         updateDocument(
           await applySessionEdit(documentId, command, target?.revision ?? document.revision),
         );
-        if (
-          command.kind === "insertRows" ||
-          command.kind === "deleteRows" ||
-          command.kind === "applySort"
-        ) {
-          clearSizing(documentId, "rows");
-        } else if (
-          command.kind === "insertColumns" ||
-          command.kind === "deleteColumns"
-        ) {
-          clearSizing(documentId, "columns");
-        }
       } catch (reason) {
         if (activeDocumentIdRef.current === documentId)
           setError(String(reason));
@@ -900,7 +867,7 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
         throw reason;
       }
     },
-    [clearSizing, macroOpen, updateDocument],
+    [macroOpen, updateDocument],
   );
 
   const changeView = async (nextView: ViewState) => {
@@ -915,7 +882,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
       updateTabUi(documentId, (current) => ({
         ...current,
         view: nextView,
-        sizing: { ...current.sizing, rowHeights: {} },
       }));
       if (activeDocumentIdRef.current === documentId) setError(null);
     } catch (reason) {
@@ -925,7 +891,7 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
     }
   };
 
-  const runGridCommand = (command: "copy" | "cut" | "paste" | "insertImage" | "autoSum" | "insertFunction" | "format" | "merge" | "center" | "split", functionName?: string, patch?: StylePatch) => {
+  const runGridCommand = (command: "copy" | "cut" | "paste" | "insertImage" | "autoSum" | "insertFunction" | "format" | "merge" | "center" | "split" | "resetGridSizing", functionName?: string, patch?: StylePatch) => {
     if (macroOpen && command !== "copy") return;
     document.dispatchEvent(
       new CustomEvent("tablune-grid-command", {
@@ -1044,17 +1010,14 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
         onHeaderChange={(enabled) => {
           if (macroOpen) return;
           void setSessionHeader(summary.documentId, enabled)
-            .then((next) => {
-              updateDocument(next);
-              clearSizing(next.documentId, "both");
-            })
+            .then(updateDocument)
             .catch((reason) => setError(String(reason)));
         }}
         onToggleExplorer={() => {
           if (!macroOpen) { setExplorerOpen((open) => !open); setFormulasOpen(false); }
         }}
         onClearView={() => void changeView(EMPTY_VIEW)}
-        onResetCellSizing={() => clearSizing(summary.documentId, "both")}
+        onResetCellSizing={() => runGridCommand("resetGridSizing")}
         onPythonMacro={openPythonMacro}
         onThemeChange={changeTheme}
         onDelimiterChange={(delimiter) =>
@@ -1109,7 +1072,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
               initialSelection={tabUi.selection}
               initialViewport={tabUi.viewport}
               onCreateImageProject={props.onCreateImageProject}
-              initialSizing={tabUi.sizing}
               onApplyEdit={applyEdit}
               onStyleSummaryChange={setFormatSummary}
               onSelectionChange={(selection) =>
@@ -1122,12 +1084,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
                 updateTabUi(summary.documentId, (current) => ({
                   ...current,
                   viewport,
-                }))
-              }
-              onSizingChange={(sizing) =>
-                updateTabUi(summary.documentId, (current) => ({
-                  ...current,
-                  sizing,
                 }))
               }
               onError={(message) =>
@@ -1204,7 +1160,6 @@ export default function CsvWorkspace(props: CsvWorkspaceProps = {}) {
                 updateTabUi(nextSummary.documentId, (current) => ({
                   ...current,
                   view: EMPTY_VIEW,
-                  sizing: { columnWidths: {}, rowHeights: {} },
                 }));
               }}
               onClose={closePythonMacro}

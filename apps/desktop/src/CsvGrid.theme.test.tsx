@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CsvGrid from "./CsvGrid";
 import { getGridWindow } from "./ipc";
@@ -211,13 +211,11 @@ describe("CsvGrid theming", () => {
     await waitFor(() => expect(onViewportChange).toHaveBeenCalledWith({ scrollTop: 210, scrollLeft: 95 }));
   });
 
-  it("resizes a column with pointer capture without editing the CSV", () => {
-    const onSizingChange = vi.fn();
+  it("resizes a single column through the layout command", async () => {
     const onApplyEdit = vi.fn().mockResolvedValue(undefined);
     const { container, getByTestId } = render(<CsvGrid
       summary={summary}
       theme="light"
-      onSizingChange={onSizingChange}
       onApplyEdit={onApplyEdit}
       onSelectionChange={vi.fn()}
       onError={vi.fn()}
@@ -230,17 +228,17 @@ describe("CsvGrid theming", () => {
     expect(getByTestId("grid-spacer").style.width).toBe("4272px");
     fireEvent.pointerUp(viewport, { clientX: 272, clientY: 10, button: 0, pointerId: 7 });
 
-    expect(onSizingChange).toHaveBeenCalledWith({ columnWidths: { 0: 220 }, rowHeights: {} });
-    expect(onApplyEdit).not.toHaveBeenCalled();
+    await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({
+      kind: "resizeGrid", axis: "column", sizes: [{ index: 0, size: 220 }], viewRevision: 0,
+    }, { documentId: 1 }));
   });
 
-  it("clamps row resizing and exposes the row resize cursor", () => {
-    const onSizingChange = vi.fn();
+  it("clamps row resizing and exposes the row resize cursor", async () => {
+    const onApplyEdit = vi.fn().mockResolvedValue(undefined);
     const { container } = render(<CsvGrid
       summary={summary}
       theme="light"
-      onSizingChange={onSizingChange}
-      onApplyEdit={vi.fn().mockResolvedValue(undefined)}
+      onApplyEdit={onApplyEdit}
       onSelectionChange={vi.fn()}
       onError={vi.fn()}
       onHeaderSort={vi.fn()}
@@ -253,7 +251,49 @@ describe("CsvGrid theming", () => {
     fireEvent.pointerMove(viewport, { clientX: 10, clientY: -100, buttons: 1, pointerId: 3 });
     fireEvent.pointerUp(viewport, { clientX: 10, clientY: -100, button: 0, pointerId: 3 });
 
-    expect(onSizingChange).toHaveBeenCalledWith({ columnWidths: {}, rowHeights: { 0: 20 } });
+    await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({
+      kind: "resizeGrid", axis: "row", sizes: [{ index: 0, size: 20 }], viewRevision: 0,
+    }, { documentId: 1 }));
+  });
+
+  it.each([
+    { axis: "column", first: [125, 10], last: [270, 10], edge: [380, 10], drop: [462, 10], sizes: { 0: 160, 1: 250 }, dimension: "width", before: "4240px", after: "4322px" },
+    { axis: "row", first: [10, 47], last: [10, 100], edge: [10, 74], drop: [10, 88], sizes: { 0: 56, 1: 80 }, dimension: "height", before: "2922px", after: "2956px" },
+    { axis: "column", first: [125, 10], last: [270, 10], edge: [380, 10], drop: [-20, 10], sizes: { 0: 48, 1: 75 }, dimension: "width", before: "4240px", after: "4035px" },
+  ] as const)("keeps $axis proportions from the first movement through the commit", async ({ axis, first, last, edge, drop, sizes, dimension, before, after }) => {
+    let confirm!: () => void;
+    const onApplyEdit = vi.fn(() => new Promise<void>(resolve => { confirm = resolve; }));
+    const gridSummary = { ...summary, rowCount: 4, visibleRowCount: 4, columnCount: 4,
+      gridSizing: { columnWidths: { 0: 128, 1: 200, 2: 180 }, rowHeights: { 0: 42, 1: 60, 2: 72 } },
+      merges: [{ startRow: 3, endRow: 3, startColumn: 0, endColumn: 3 }],
+    };
+    const props = { theme: "light" as const, onApplyEdit, onSelectionChange: vi.fn(), onError: vi.fn(), onHeaderSort: vi.fn() };
+    const { container, getByTestId, rerender } = render(<CsvGrid {...props} summary={gridSummary} />);
+    const viewport = container.querySelector(".grid-viewport")!;
+    const extent = () => getByTestId("grid-spacer").style[dimension];
+    fireEvent.pointerDown(viewport, { clientX: first[0], clientY: first[1], button: 0 });
+    fireEvent.pointerDown(viewport, { clientX: last[0], clientY: last[1], button: 0, shiftKey: true });
+    fireEvent.pointerDown(viewport, { clientX: edge[0], clientY: edge[1], button: 0 });
+    expect(extent()).toBe(before);
+    fireEvent.pointerMove(viewport, {
+      clientX: edge[0] + Number(axis === "column"), clientY: edge[1] + Number(axis === "row"), buttons: 1,
+    });
+    expect(parseInt(extent()) - parseInt(before)).toBe(axis === "column" ? 1 : 2);
+    fireEvent.pointerMove(viewport, { clientX: drop[0], clientY: drop[1], buttons: 1 });
+    expect(extent()).toBe(after);
+    expect(onApplyEdit).not.toHaveBeenCalled();
+    fireEvent.pointerUp(viewport, { clientX: drop[0], clientY: drop[1], button: 0 });
+    expect(extent()).toBe(after);
+    await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({
+      kind: "resizeGrid", axis, sizes: Object.entries(sizes).map(([index, size]) => ({ index: Number(index), size })), viewRevision: 0,
+    }, { documentId: 1 }));
+    expect(extent()).toBe(after);
+    const group = axis === "column" ? "columnWidths" : "rowHeights";
+    rerender(<CsvGrid {...props} summary={{
+      ...gridSummary, gridSizing: { ...gridSummary.gridSizing, [group]: { ...gridSummary.gridSizing[group], ...sizes } },
+    }} />);
+    await act(async () => confirm());
+    expect(extent()).toBe(after);
   });
 
   it("prioritizes resizing at a boundary and retains sorting inside the header", () => {
@@ -284,24 +324,26 @@ describe("CsvGrid theming", () => {
       columnStart: 0,
       rows: [{ viewIndex: 0, sourceRow: 0, rowId: 1, cells: ["1234567890"] }],
     });
-    const onSizingChange = vi.fn();
+    const onApplyEdit = vi.fn().mockResolvedValue(undefined);
     const { container } = render(<CsvGrid
-      summary={summary}
+      summary={{ ...summary, gridSizing: { columnWidths: {}, rowHeights: { 0: 60 } } }}
       theme="light"
-      initialSizing={{ columnWidths: {}, rowHeights: { 0: 60 } }}
-      onSizingChange={onSizingChange}
-      onApplyEdit={vi.fn().mockResolvedValue(undefined)}
+      onApplyEdit={onApplyEdit}
       onSelectionChange={vi.fn()}
       onError={vi.fn()}
       onHeaderSort={vi.fn()}
     />);
-    await waitFor(() => expect(getGridWindow).toHaveBeenCalled());
+    await waitFor(() => expect(context.fillText).toHaveBeenCalledWith("1234567890", expect.any(Number), expect.any(Number)));
     const viewport = container.querySelector(".grid-viewport") as HTMLDivElement;
 
     fireEvent.doubleClick(viewport, { clientX: 212, clientY: 10, button: 0 });
-    expect(onSizingChange).toHaveBeenLastCalledWith({ columnWidths: { 0: 116 }, rowHeights: { 0: 60 } });
+    await waitFor(() => expect(onApplyEdit).toHaveBeenLastCalledWith({
+      kind: "resizeGrid", axis: "column", sizes: [{ index: 0, size: 116 }], viewRevision: 0,
+    }, { documentId: 1 }));
     fireEvent.doubleClick(viewport, { clientX: 10, clientY: 92, button: 0 });
-    expect(onSizingChange).toHaveBeenLastCalledWith({ columnWidths: {}, rowHeights: {} });
+    await waitFor(() => expect(onApplyEdit).toHaveBeenLastCalledWith({
+      kind: "resizeGrid", axis: "row", sizes: [{ index: 0, size: null }], viewRevision: 0,
+    }, { documentId: 1 }));
   });
 
   it("keeps navigation, sizing and copy available in read-only mode while blocking mutations", async () => {
@@ -317,13 +359,11 @@ describe("CsvGrid theming", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const onApplyEdit = vi.fn().mockResolvedValue(undefined);
     const onSelectionChange = vi.fn();
-    const onSizingChange = vi.fn();
     const onHeaderSort = vi.fn();
     const { container, queryByRole } = render(<CsvGrid
       summary={{ ...summary, rowCount: 1, columnCount: 1, visibleRowCount: 1 }}
       theme="light"
       readOnly
-      onSizingChange={onSizingChange}
       onApplyEdit={onApplyEdit}
       onSelectionChange={onSelectionChange}
       onError={vi.fn()}
@@ -355,6 +395,8 @@ describe("CsvGrid theming", () => {
     fireEvent.pointerDown(viewport, { clientX: 212, clientY: 10, button: 0, pointerId: 3 });
     fireEvent.pointerMove(viewport, { clientX: 232, clientY: 10, buttons: 1, pointerId: 3 });
     fireEvent.pointerUp(viewport, { clientX: 232, clientY: 10, button: 0, pointerId: 3 });
-    expect(onSizingChange).toHaveBeenCalled();
+    await waitFor(() => expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({
+      kind: "resizeGrid", axis: "column", sizes: [{ index: 0, size: 180 }], viewRevision: 0,
+    }, { documentId: 1 }));
   });
 });

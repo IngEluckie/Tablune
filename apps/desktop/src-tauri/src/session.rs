@@ -2,6 +2,8 @@
 mod autofill;
 #[path = "calculation.rs"]
 pub mod calculation;
+#[path = "grid_sizing.rs"]
+mod grid_sizing;
 #[path = "markdown.rs"]
 pub mod markdown;
 #[path = "merged_cells.rs"]
@@ -16,6 +18,7 @@ mod stable_view_tests;
 #[path = "cell_styles.rs"]
 pub mod styles;
 use crate::formulas::{self, DependencyGraph, SheetData};
+use grid_sizing::{DimensionSize, GridSizing, ResizeAxis, SizingChange};
 use std::{
     borrow::Cow,
     cmp::Ordering,
@@ -94,6 +97,7 @@ fn next_session_identity() -> u64 {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSummary {
+    pub grid_sizing: GridSizing,
     pub merges: Vec<CellRange>,
     pub styled_row_count: usize,
     pub styled_column_count: usize,
@@ -261,6 +265,12 @@ pub enum EditCommand {
         view_revision: u64,
         alternate: bool,
     },
+    ResizeGrid {
+        axis: ResizeAxis,
+        sizes: Vec<DimensionSize>,
+        view_revision: u64,
+    },
+    ResetGridSizing,
     InsertRows {
         index: usize,
         count: usize,
@@ -454,6 +464,7 @@ pub struct WorkspaceSummary {
 #[derive(Debug, Clone)]
 enum InternalOp {
     StyleOnly,
+    SizingOnly,
     MetadataOnly,
     SetCells {
         cells: Vec<CellInput>,
@@ -493,6 +504,7 @@ enum InternalOp {
 #[derive(Debug, Clone)]
 struct EditRecord {
     sheet: Option<SheetChange>,
+    sizing: Option<SizingChange>,
     forward: InternalOp,
     inverse: InternalOp,
     column_state: Option<ColumnStateChange>,
@@ -582,6 +594,7 @@ pub struct DocumentSession {
     next_row_id: u64,
     row_ids: Vec<u64>,
     history: TransactionHistory<EditRecord>,
+    grid_sizing: GridSizing,
     header_enabled: bool,
     header_suggested: bool,
     column_types: HashMap<usize, ColumnType>,
@@ -604,6 +617,7 @@ impl Default for DocumentSession {
             next_row_id: 1,
             row_ids: Vec::new(),
             history: TransactionHistory::with_limits(HISTORY_ENTRIES, HISTORY_BYTES),
+            grid_sizing: GridSizing::default(),
             header_enabled: false,
             header_suggested: false,
             column_types: HashMap::new(),
@@ -713,6 +727,7 @@ impl DocumentSession {
             next_row_id: row_count as u64 + 1,
             row_ids: (1..=row_count as u64).collect(),
             history: TransactionHistory::with_limits(HISTORY_ENTRIES, HISTORY_BYTES),
+            grid_sizing: GridSizing::default(),
             header_enabled,
             header_suggested: suggested && preferences.header_enabled.is_none(),
             column_types: preferences.column_types,
@@ -745,6 +760,7 @@ impl DocumentSession {
             next_row_id: row_count as u64 + 1,
             row_ids: (1..=row_count as u64).collect(),
             history: TransactionHistory::with_limits(HISTORY_ENTRIES, HISTORY_BYTES),
+            grid_sizing: GridSizing::default(),
             header_enabled: self.header_enabled,
             header_suggested: false,
             column_types: self.column_types.clone(),
@@ -766,6 +782,7 @@ impl DocumentSession {
     pub(crate) fn summary(&self) -> DocumentSummary {
         let header_names = self.header_names();
         DocumentSummary {
+            grid_sizing: self.sizing_in_view(),
             merges: self.sheet.merges.clone(),
             styled_row_count: self
                 .sheet
@@ -1065,7 +1082,7 @@ impl DocumentSession {
 
     fn execute(&mut self, operation: &InternalOp) -> Result<(), String> {
         match operation {
-            InternalOp::StyleOnly | InternalOp::MetadataOnly => {}
+            InternalOp::StyleOnly | InternalOp::SizingOnly | InternalOp::MetadataOnly => {}
             InternalOp::SetCells {
                 cells,
                 restore_shape,
@@ -1224,6 +1241,7 @@ impl DocumentSession {
                         restore_shape: None,
                     },
                     column_state: column_state.clone(),
+                    sizing: self.grid_sizing.without(None),
                 },
                 estimated_bytes,
             )?;
@@ -1255,6 +1273,7 @@ impl DocumentSession {
                         ids: before_ids,
                     },
                     column_state,
+                    sizing: self.grid_sizing.without(None),
                 },
                 estimated_bytes,
             )?;
@@ -1287,7 +1306,8 @@ impl DocumentSession {
     }
 
     fn commit(&mut self, mut record: EditRecord, mut estimated_bytes: usize) -> Result<(), String> {
-        if self.project_id.is_some() && record.sheet.is_none() {
+        let sizing_only = matches!(record.forward, InternalOp::SizingOnly);
+        if self.project_id.is_some() && record.sheet.is_none() && !sizing_only {
             record.sheet = Some(SheetChange::new(
                 &self.sheet,
                 &self.sheet_after(&record.forward),
@@ -1298,6 +1318,9 @@ impl DocumentSession {
                 merges::validate(after)?;
             }
             estimated_bytes += serde_json::to_vec(change).map_err(|e| e.to_string())?.len();
+        }
+        if let Some(change) = &record.sizing {
+            estimated_bytes = estimated_bytes.saturating_add(change.estimated_bytes());
         }
         if estimated_bytes > HISTORY_BYTES {
             return Err("The edit exceeds the 64 MiB Undo limit".into());
@@ -1313,18 +1336,22 @@ impl DocumentSession {
         if let Some(change) = &record.column_state {
             self.restore_column_state(&change.after);
         }
-        let before_state = self.current_state;
-        let after_state = self.next_state;
-        self.next_state += 1;
-        self.current_state = after_state;
-        self.revision = self.revision.wrapping_add(1);
-        if !matches!(record.forward, InternalOp::StyleOnly) {
-            self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
+        if let Some(change) = &record.sizing {
+            change.apply(&mut self.grid_sizing, true);
         }
-        self.update_view_after_edit(&record.forward, previous_row_count);
+        let before_state = self.current_state;
+        if !sizing_only {
+            self.current_state = self.next_state;
+            self.next_state += 1;
+            self.revision = self.revision.wrapping_add(1);
+            if !matches!(record.forward, InternalOp::StyleOnly) {
+                self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
+            }
+            self.update_view_after_edit(&record.forward, previous_row_count);
+        }
         self.history.record(Transaction {
             before_state,
-            after_state,
+            after_state: self.current_state,
             estimated_bytes,
             value: record,
         });
@@ -1367,6 +1394,7 @@ impl DocumentSession {
                         restore_shape: Some(original_shape),
                     },
                     column_state: None,
+                    sizing: None,
                 },
                 bytes,
             )?;
@@ -1429,6 +1457,11 @@ impl DocumentSession {
                         forward: InternalOp::MetadataOnly,
                         inverse: InternalOp::MetadataOnly,
                         column_state: None,
+                        sizing: self.grid_sizing.without(Some(if rows {
+                            ResizeAxis::Row
+                        } else {
+                            ResizeAxis::Column
+                        })),
                     },
                     0,
                 );
@@ -1458,6 +1491,14 @@ impl DocumentSession {
             } => {
                 self.fill_cells(source, range, view_revision, alternate)?;
             }
+            EditCommand::ResizeGrid {
+                axis,
+                sizes,
+                view_revision,
+            } => {
+                self.resize_grid(axis, sizes, view_revision)?;
+            }
+            EditCommand::ResetGridSizing => self.commit_sizing(self.grid_sizing.without(None))?,
             EditCommand::InsertRows { index, count } => {
                 let count = count.clamp(1, 10_000);
                 let index = index.min(self.document.row_count());
@@ -1475,6 +1516,7 @@ impl DocumentSession {
                         forward: InternalOp::InsertRows { index, rows, ids },
                         inverse: InternalOp::RemoveRows { index, count },
                         column_state: None,
+                        sizing: self.grid_sizing.without(Some(ResizeAxis::Row)),
                     },
                     count * 32,
                 )?;
@@ -1497,6 +1539,7 @@ impl DocumentSession {
                             forward: InternalOp::RemoveRows { index, count },
                             inverse: InternalOp::InsertRows { index, rows, ids },
                             column_state: None,
+                            sizing: self.grid_sizing.without(Some(ResizeAxis::Row)),
                         },
                         bytes,
                     )?;
@@ -1515,6 +1558,7 @@ impl DocumentSession {
                         forward: InternalOp::InsertColumns { index, count },
                         inverse: InternalOp::RemoveColumns { index, count },
                         column_state,
+                        sizing: self.grid_sizing.without(Some(ResizeAxis::Column)),
                     },
                     self.document.row_count() * count,
                 )?;
@@ -1544,6 +1588,7 @@ impl DocumentSession {
                             forward: InternalOp::RemoveColumns { index, count },
                             inverse: InternalOp::RestoreColumns { index, columns },
                             column_state,
+                            sizing: self.grid_sizing.without(Some(ResizeAxis::Column)),
                         },
                         bytes,
                     )?;
@@ -1561,6 +1606,7 @@ impl DocumentSession {
                             forward: InternalOp::SetDelimiter(bytes[0]),
                             inverse: InternalOp::SetDelimiter(self.dialect.delimiter),
                             column_state: None,
+                            sizing: None,
                         },
                         2,
                     )?;
@@ -1587,6 +1633,7 @@ impl DocumentSession {
                             forward: InternalOp::ReorderRows(after),
                             inverse: InternalOp::ReorderRows(before),
                             column_state: None,
+                            sizing: self.grid_sizing.without(Some(ResizeAxis::Row)),
                         },
                         self.row_ids.len() * 16,
                     );
@@ -1617,12 +1664,17 @@ impl DocumentSession {
         if let Some(change) = &transaction.value.column_state {
             self.restore_column_state(&change.before);
         }
-        self.current_state = transaction.before_state;
-        self.revision = self.revision.wrapping_add(1);
-        if !matches!(transaction.value.forward, InternalOp::StyleOnly) {
-            self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
+        if let Some(change) = &transaction.value.sizing {
+            change.apply(&mut self.grid_sizing, false);
         }
-        self.update_view_after_edit(&transaction.value.inverse, previous_row_count);
+        if !matches!(transaction.value.forward, InternalOp::SizingOnly) {
+            self.current_state = transaction.before_state;
+            self.revision = self.revision.wrapping_add(1);
+            if !matches!(transaction.value.forward, InternalOp::StyleOnly) {
+                self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
+            }
+            self.update_view_after_edit(&transaction.value.inverse, previous_row_count);
+        }
         self.history.finish_undo(transaction);
         Ok(())
     }
@@ -1643,12 +1695,17 @@ impl DocumentSession {
         if let Some(change) = &transaction.value.column_state {
             self.restore_column_state(&change.after);
         }
-        self.current_state = transaction.after_state;
-        self.revision = self.revision.wrapping_add(1);
-        if !matches!(transaction.value.forward, InternalOp::StyleOnly) {
-            self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
+        if let Some(change) = &transaction.value.sizing {
+            change.apply(&mut self.grid_sizing, true);
         }
-        self.update_view_after_edit(&transaction.value.forward, previous_row_count);
+        if !matches!(transaction.value.forward, InternalOp::SizingOnly) {
+            self.current_state = transaction.after_state;
+            self.revision = self.revision.wrapping_add(1);
+            if !matches!(transaction.value.forward, InternalOp::StyleOnly) {
+                self.calculation_input_revision = self.calculation_input_revision.wrapping_add(1);
+            }
+            self.update_view_after_edit(&transaction.value.forward, previous_row_count);
+        }
         self.history.finish_redo(transaction);
         Ok(())
     }
@@ -2157,6 +2214,7 @@ fn session_from_recovery(payload: RecoveryPayload) -> DocumentSession {
         next_row_id: row_count as u64 + 1,
         row_ids: (1..=row_count as u64).collect(),
         history: TransactionHistory::with_limits(HISTORY_ENTRIES, HISTORY_BYTES),
+        grid_sizing: GridSizing::default(),
         header_enabled: payload.header_enabled,
         header_suggested: false,
         column_types: payload.column_types,
@@ -2601,6 +2659,7 @@ pub fn session_set_view(
         return Err("Separa las celdas combinadas antes de ordenar o filtrar".into());
     }
     session.view = view;
+    session.grid_sizing.clear(Some(ResizeAxis::Row));
     if session.project_id.is_some() {
         session.revision += 1;
     }
@@ -2631,6 +2690,7 @@ pub fn session_set_header(
         }
         session.header_suggested = false;
         session.view = ViewState::default();
+        session.grid_sizing.clear(None);
         session.rebuild_view();
         session.summary()
     };

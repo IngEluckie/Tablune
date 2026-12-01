@@ -27,7 +27,6 @@ import {
   MIN_COLUMN_WIDTH,
   MIN_ROW_HEIGHT,
   clampGridSize,
-  withSizeOverride,
   type AxisMetrics,
 } from "./gridSizing";
 import {
@@ -98,14 +97,12 @@ interface CsvGridProps {
   summary: DocumentSummary;
   theme: ThemeMode;
   readOnly?: boolean;
-  onApplyEdit: (command: EditCommand, target?: { documentId: number; revision: number }) => Promise<void>;
+  onApplyEdit: (command: EditCommand, target?: { documentId: number; revision?: number }) => Promise<void>;
   onSelectionChange: (selection: SelectionRange) => void;
   onError: (message: string) => void;
   initialSelection?: SelectionRange;
   initialViewport?: GridViewportState;
   onViewportChange?: (viewport: GridViewportState) => void;
-  initialSizing?: GridSizingState;
-  onSizingChange?: (sizing: GridSizingState) => void;
   reveal?: { viewRow: number; column: number; nonce: number } | null;
   onHeaderSort: (column: number) => void;
 }
@@ -127,16 +124,42 @@ interface ResizeTarget {
   index: number;
 }
 
-interface ResizeState extends ResizeTarget {
+interface ResizeState {
+  axis: ResizeTarget["axis"];
+  start: number;
   pointerId: number;
   startClientPosition: number;
-  startSize: number;
-  currentSize: number;
+  baselineSizes: number[];
+  referenceSpan: number;
+  minimumScale: number;
+  maximumScale: number;
+  scale: number;
+  viewRevision: number;
+}
+
+interface ResizePreview {
+  axis: ResizeTarget["axis"];
+  sizes: Record<number, number>;
 }
 
 interface PointerPosition {
   clientX: number;
   clientY: number;
+}
+
+function resizeScaleAtPointer(drag: ResizeState, pointer: PointerPosition) {
+  const position = drag.axis === "column" ? pointer.clientX : pointer.clientY;
+  const scale = 1 + (position - drag.startClientPosition) / drag.referenceSpan;
+  return Math.min(drag.maximumScale, Math.max(drag.minimumScale, scale));
+}
+
+function resizedDimensions(drag: ResizeState, scale: number): Record<number, number> {
+  const sizes: Record<number, number> = {};
+  for (const [offset, original] of drag.baselineSizes.entries()) {
+    const size = Math.round(original * scale);
+    if (size !== original) sizes[drag.start + offset] = size;
+  }
+  return sizes;
 }
 
 interface FillDrag {
@@ -342,8 +365,6 @@ export default function CsvGrid({
   initialSelection = DEFAULT_SELECTION,
   initialViewport = { scrollTop: 0, scrollLeft: 0 },
   onViewportChange,
-  initialSizing = EMPTY_SIZING,
-  onSizingChange,
   reveal,
   onHeaderSort,
   onCreateImageProject,
@@ -408,9 +429,18 @@ export default function CsvGrid({
     y: number;
   } | null>(null);
   const [resizeState, setResizeState] = useState<ResizeState | null>(null);
+  const [pendingResize, setPendingResize] = useState<ResizePreview | null>(null);
   const [resizeHover, setResizeHover] = useState<ResizeTarget["axis"] | null>(
     null,
   );
+  const initialSizing = summary.gridSizing ?? EMPTY_SIZING;
+  useLayoutEffect(() => {
+    setResizeState(null);
+    setResizeHover(null);
+  }, [summary.documentId, summary.viewRevision, readOnly]);
+  useLayoutEffect(() => {
+    setPendingResize(null);
+  }, [summary.documentId, summary.viewRevision]);
 
   const columnCount = Math.max(MIN_COLUMNS, summary.columnCount, summary.styledColumnCount ?? 0,...(summary.merges??[]).map(m=>m.endColumn+1));
   const styledRows = summary.filtersActive || summary.sortCount > 0
@@ -420,28 +450,13 @@ export default function CsvGrid({
   // Always leave another block of editable blank rows after the used area.
   const rowCount = Math.max(MIN_ROWS, Math.ceil((usedRows + 1) / MIN_ROWS) * MIN_ROWS);
   const activeSizing = useMemo<GridSizingState>(() => {
-    if (!resizeState) return initialSizing;
-    if (resizeState.axis === "column") {
-      return {
-        ...initialSizing,
-        columnWidths: withSizeOverride(
-          initialSizing.columnWidths,
-          resizeState.index,
-          resizeState.currentSize,
-          DEFAULT_COLUMN_WIDTH,
-        ),
-      };
-    }
-    return {
-      ...initialSizing,
-      rowHeights: withSizeOverride(
-        initialSizing.rowHeights,
-        resizeState.index,
-        resizeState.currentSize,
-        (summary.imageRows ?? []).includes(resizeState.index) ? 96 : DEFAULT_ROW_HEIGHT,
-      ),
-    };
-  }, [initialSizing, resizeState, summary.imageRows]);
+    const preview = resizeState && resizeState.scale !== 1
+      ? { axis: resizeState.axis, sizes: resizedDimensions(resizeState, resizeState.scale) }
+      : pendingResize;
+    if (!preview) return initialSizing;
+    const dimension = preview.axis === "column" ? "columnWidths" : "rowHeights";
+    return { ...initialSizing, [dimension]: { ...initialSizing[dimension], ...preview.sizes } };
+  }, [initialSizing, resizeState, pendingResize]);
   const columnMetrics = useMemo(
     () =>
       zoomAxis(createAxisMetrics(
@@ -457,9 +472,12 @@ export default function CsvGrid({
   const wrappedHeights=wrappedSizing.key===wrapKey?wrappedSizing.heights:{};
   const rowMetrics = useMemo(()=>{
     const heights={...baseRowHeights};
-    for(const [row,height] of Object.entries(wrappedHeights))heights[Number(row)]=Math.max(height,heights[Number(row)]??DEFAULT_ROW_HEIGHT);
+    for (const [row, height] of Object.entries(wrappedHeights)) {
+      const index = Number(row);
+      if (activeSizing.rowHeights[index] === undefined) heights[index] = Math.max(height, heights[index] ?? DEFAULT_ROW_HEIGHT);
+    }
     return zoomAxis(createAxisMetrics(rowCount,DEFAULT_ROW_HEIGHT,heights),zoom);
-  },[baseRowHeights,wrappedSizing,wrapKey,rowCount,zoom]);
+  },[activeSizing.rowHeights,baseRowHeights,wrappedSizing,wrapKey,rowCount,zoom]);
   useLayoutEffect(()=>{
     if(!windowData||windowData.documentId!==summary.documentId||windowData.revision!==summary.revision||windowData.viewRevision!==summary.viewRevision||(windowData.calculationRevision!==undefined&&windowData.calculationRevision!==(summary.calculationRevision??0)))return;
     const next=measureWrappedRows(windowData,summary.merges??[],baseRowHeights,wrappedHeights,(a,b)=>columnMetrics.rangeSize(a,b+1)/zoom,measureCellText);
@@ -656,7 +674,7 @@ export default function CsvGrid({
     const lastRow = rowMetrics.indexAt(
       viewport.scrollTop + height - COLUMN_HEADER_HEIGHT,
     );
-    const range = normalizeSelection(selection);
+    const range = normalizeSelection(selection.mode === "cells" ? selection : { ...selection, extent: undefined });
     const palette = GRID_PALETTES[theme];
     context.fillStyle = palette.background;
     context.fillRect(0, 0, width, height);
@@ -1089,23 +1107,15 @@ export default function CsvGrid({
     });
   };
 
-  const publishSizing = (next: GridSizingState) => {
-    onSizingChange?.(next);
+  const submitSizing = (command: Extract<EditCommand, { kind: "resizeGrid" | "resetGridSizing" }>) => {
+    const operation = commitEdit().then(() => onApplyEdit(command, { documentId: summary.documentId }));
+    trackCellEdit(operation);
+    return operation;
   };
 
   const autoFit = (target: ResizeTarget) => {
-    if (target.axis === "row") {
-      publishSizing({
-        ...initialSizing,
-        rowHeights: withSizeOverride(
-          initialSizing.rowHeights,
-          target.index,
-          (summary.imageRows ?? []).includes(target.index) ? 96 : DEFAULT_ROW_HEIGHT,
-          (summary.imageRows ?? []).includes(target.index) ? 96 : DEFAULT_ROW_HEIGHT,
-        ),
-      });
-      return;
-    }
+    const command = { kind: "resizeGrid" as const, axis: target.axis, viewRevision: summary.viewRevision };
+    if (target.axis === "row") return submitSizing({ ...command, sizes: [{ index: target.index, size: null }] });
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (context)
@@ -1136,15 +1146,7 @@ export default function CsvGrid({
       MIN_COLUMN_WIDTH,
       MAX_COLUMN_WIDTH,
     );
-    publishSizing({
-      ...initialSizing,
-      columnWidths: withSizeOverride(
-        initialSizing.columnWidths,
-        target.index,
-        width,
-        DEFAULT_COLUMN_WIDTH,
-      ),
-    });
+    return submitSizing({ ...command, sizes: [{ index: target.index, size: width }] });
   };
 
   const rangeForTarget = (
@@ -1543,6 +1545,10 @@ export default function CsvGrid({
         return;
       const command = typeof detail === "string" ? detail : detail.command;
       if (readOnly && command !== "copy") return;
+      if (command === "resetGridSizing") {
+        void submitSizing({ kind: "resetGridSizing" }).catch((reason) => onError(String(reason)));
+        return;
+      }
       const operation = ["merge","center","split"].includes(command) ? async()=>{
         await commitEdit(); const current=await getSessionSummary(summary.documentId);
         await onApplyEdit(command==="split"?{kind:"unmergeCells",range:normalizeSelection(selection)}:{kind:"mergeCells",range:normalizeSelection(selection),center:command==="center"},{documentId:summary.documentId,revision:current.revision});
@@ -1653,6 +1659,15 @@ export default function CsvGrid({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (editing || event.target !== event.currentTarget) return;
+    if (resizeState && event.key === "Escape") {
+      event.preventDefault();
+      setResizeState(null);
+      setResizeHover(null);
+      if (event.currentTarget.hasPointerCapture?.(resizeState.pointerId)) {
+        event.currentTarget.releasePointerCapture(resizeState.pointerId);
+      }
+      return;
+    }
     if (fillDrag.current) {
       if (event.key === "Escape") cancelFillDrag();
       // Preserve native modifier state so Alt can be used when releasing the handle.
@@ -1976,7 +1991,7 @@ export default function CsvGrid({
             event.clientY - bounds.top >= event.currentTarget.clientHeight
           ) return; // Leave native scrollbar interaction to the browser.
           setContextMenu(null);
-          if (fillDrag.current) return;
+          if (fillDrag.current || resizeState) return;
           if (overFillHandle(event)) {
             event.preventDefault();
             if (pendingEdit.current) return;
@@ -2015,19 +2030,46 @@ export default function CsvGrid({
           const resizeTarget = resizeTargetFromPointer(event);
           if (resizeTarget) {
             event.preventDefault();
+            if (pendingResize) return;
+            event.currentTarget.focus({ preventScroll: true });
             event.currentTarget.setPointerCapture?.(event.pointerId);
-            const metrics =
-              resizeTarget.axis === "column" ? columnMetrics : rowMetrics;
-            const startClientPosition =
-              resizeTarget.axis === "column" ? event.clientX : event.clientY;
+            const { axis, index } = resizeTarget;
+            const horizontal = axis === "column";
+            const metrics = horizontal ? columnMetrics : rowMetrics;
+            const startClientPosition = horizontal ? event.clientX : event.clientY;
+            const anchor = horizontal ? selection.anchor.column : selection.anchor.row;
+            const focus = horizontal ? selection.focus.column : selection.focus.row;
+            const first = Math.max(0, Math.min(anchor, focus));
+            const last = Math.min(metrics.count - 1, Math.max(anchor, focus));
+            const inSelection = selection.mode === (horizontal ? "columns" : "rows") && index >= first && index <= last;
+            const start = inSelection ? first : index;
+            const end = inSelection ? last : index;
+            const baselineSizes = [];
+            let smallest = Infinity;
+            let largest = 0;
+            for (let member = start; member <= end; member += 1) {
+              const size = Math.round(metrics.sizeAt(member) / zoom);
+              baselineSizes.push(size);
+              smallest = Math.min(smallest, size);
+              largest = Math.max(largest, size);
+            }
+            const minimum = horizontal ? MIN_COLUMN_WIDTH : MIN_ROW_HEIGHT;
+            const maximum = horizontal ? MAX_COLUMN_WIDTH : MAX_ROW_HEIGHT;
+            dragAnchor.current = null;
             setResizeState({
-              ...resizeTarget,
+              axis,
+              start,
               pointerId: event.pointerId,
               startClientPosition,
-              startSize: metrics.sizeAt(resizeTarget.index) / zoom,
-              currentSize: metrics.sizeAt(resizeTarget.index) / zoom,
+              baselineSizes,
+              // The dragged edge moves with the combined span up to that header.
+              referenceSpan: metrics.rangeSize(start, index + 1),
+              minimumScale: Math.min(1, minimum / smallest),
+              maximumScale: Math.max(1, maximum / largest),
+              scale: 1,
+              viewRevision: summary.viewRevision,
             });
-            setResizeHover(resizeTarget.axis);
+            setResizeHover(axis);
             return;
           }
           const viewport = viewportRef.current;
@@ -2073,21 +2115,9 @@ export default function CsvGrid({
             return;
           }
           if (resizeState) {
-            const clientPosition =
-              resizeState.axis === "column" ? event.clientX : event.clientY;
-            const minimum =
-              resizeState.axis === "column" ? MIN_COLUMN_WIDTH : MIN_ROW_HEIGHT;
-            const maximum =
-              resizeState.axis === "column" ? MAX_COLUMN_WIDTH : MAX_ROW_HEIGHT;
-            setResizeState({
-              ...resizeState,
-              currentSize: clampGridSize(
-                resizeState.startSize +
-                  (clientPosition - resizeState.startClientPosition) / zoom,
-                minimum,
-                maximum,
-              ),
-            });
+            if (event.pointerId !== resizeState.pointerId) return;
+            const scale = resizeScaleAtPointer(resizeState, event);
+            if (scale !== resizeState.scale) setResizeState({ ...resizeState, scale });
             return;
           }
           if (event.buttons !== 1) {
@@ -2124,33 +2154,21 @@ export default function CsvGrid({
             return;
           }
           dragAnchor.current = null;
-          if (!resizeState) return;
+          if (!resizeState || resizeState.pointerId !== event.pointerId) return;
+          setResizeState(null);
           if (event.currentTarget.hasPointerCapture?.(resizeState.pointerId)) {
             event.currentTarget.releasePointerCapture(resizeState.pointerId);
           }
-          const next =
-            resizeState.axis === "column"
-              ? {
-                  ...initialSizing,
-                  columnWidths: withSizeOverride(
-                    initialSizing.columnWidths,
-                    resizeState.index,
-                    resizeState.currentSize,
-                    DEFAULT_COLUMN_WIDTH,
-                  ),
-                }
-              : {
-                  ...initialSizing,
-                  rowHeights: withSizeOverride(
-                    initialSizing.rowHeights,
-                    resizeState.index,
-                    resizeState.currentSize,
-                    (summary.imageRows ?? []).includes(resizeState.index) ? 96 : DEFAULT_ROW_HEIGHT,
-                  ),
-                };
-          publishSizing(next);
-          setResizeState(null);
           setResizeHover(resizeTargetFromPointer(event)?.axis ?? null);
+          const { axis, viewRevision } = resizeState;
+          const sizes = resizedDimensions(resizeState, resizeScaleAtPointer(resizeState, event));
+          const changes = Object.entries(sizes).map(([index, size]) => ({ index: Number(index), size }));
+          if (changes.length === 0) return;
+          const preview = { axis, sizes };
+          setPendingResize(preview);
+          void submitSizing({ kind: "resizeGrid", axis, sizes: changes, viewRevision })
+            .catch((reason) => onError(String(reason)))
+            .finally(() => setPendingResize(current => current === preview ? null : current));
         }}
         onPointerCancel={(event) => {
           if (fillDrag.current && fillDrag.current.pointerId === event.pointerId) cancelFillDrag();
@@ -2160,6 +2178,10 @@ export default function CsvGrid({
         }}
         onLostPointerCapture={(event) => {
           if (fillDrag.current && fillDrag.current.pointerId === event.pointerId) cancelFillDrag();
+          if (resizeState && resizeState.pointerId === event.pointerId) {
+            setResizeState(null);
+            setResizeHover(null);
+          }
         }}
         onPointerLeave={() => {
           if (!resizeState) setResizeHover(null);
@@ -2171,7 +2193,7 @@ export default function CsvGrid({
           const resizeTarget = resizeTargetFromPointer(event);
           if (resizeTarget) {
             event.preventDefault();
-            autoFit(resizeTarget);
+            if (!pendingResize) void autoFit(resizeTarget).catch((reason) => onError(String(reason)));
             return;
           }
           const target = targetFromPointer(event);

@@ -3,7 +3,6 @@ import {
   clampGridSize,
   createAxisMetrics,
   DEFAULT_ROW_HEIGHT,
-  withSizeOverride,
 } from "./gridSizing";
 
 describe("grid sizing geometry", () => {
@@ -37,9 +36,8 @@ describe("grid sizing geometry", () => {
     expect(metrics.totalSize).toBe(100_000 * DEFAULT_ROW_HEIGHT + 52);
   });
 
-  it("clamps sizes and removes overrides restored to the default", () => {
+  it("clamps sizes to the allowed interval", () => {
     expect(clampGridSize(10, 20, 200)).toBe(20);
     expect(clampGridSize(250, 20, 200)).toBe(200);
-    expect(withSizeOverride({ 2: 60 }, 2, DEFAULT_ROW_HEIGHT, DEFAULT_ROW_HEIGHT)).toEqual({});
   });
 });

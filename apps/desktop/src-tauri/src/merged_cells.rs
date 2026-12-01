@@ -129,6 +129,7 @@ impl DocumentSession {
                 forward: InternalOp::StyleOnly,
                 inverse: InternalOp::StyleOnly,
                 column_state: None,
+                sizing: None,
             },
             0,
         )

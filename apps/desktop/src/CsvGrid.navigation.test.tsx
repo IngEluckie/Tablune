@@ -123,7 +123,7 @@ describe.each([false, true])("keyboard navigation (project: %s)", (project) => {
   it("uses zoomed, resized cell bounds to reveal the next cell", () => {
     const { viewport } = mount({
       zoom: 2,
-      initialSizing: { columnWidths: { 0: 200 }, rowHeights: { 0: 96 } },
+      summary: { ...summary, ...(project ? { projectId: 2 } : {}), gridSizing: { columnWidths: { 0: 200 }, rowHeights: { 0: 96 } } },
     });
     fireEvent.keyDown(viewport, { key: "ArrowRight" });
     expect(viewport.scrollLeft).toBe(24); // (200 + 160) * 2 - (800 - 104).

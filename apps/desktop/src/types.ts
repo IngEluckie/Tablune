@@ -7,6 +7,7 @@ export interface Selection {
 }
 
 export interface DocumentSummary {
+  gridSizing?: GridSizingState;
   merges?: CellRange[];
   styledRowCount?: number;
   styledColumnCount?: number;
@@ -102,6 +103,8 @@ export type EditCommand =
   | { kind: "setCellTypes"; cells: CellCoordinate[]; cellType: CellType }
   | { kind: "setCells"; cells: CellInput[] }
   | { kind: "fillCells"; source: CellRange; range: CellRange; viewRevision: number; alternate: boolean }
+  | { kind: "resizeGrid"; axis: "column" | "row"; sizes: { index: number; size: number | null }[]; viewRevision: number }
+  | { kind: "resetGridSizing" }
   | { kind: "insertRows"; index: number; count: number }
   | { kind: "deleteRows"; index: number; count: number }
   | { kind: "insertColumns"; index: number; count: number }

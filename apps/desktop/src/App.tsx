@@ -85,16 +85,19 @@ export default function App() {
       (c) => c.projectId === p.projectId,
     );
     if (!current) return;
+    const tables = current.tables.map((table) => ({
+      ...table,
+      document: documents.find((document) => document.documentId === table.document.documentId) ?? table.document,
+    }));
+    const contentChanged = tables.some(({ document }, index) => {
+      const previous = current.tables[index].document;
+      return document.revision !== previous.revision || document.calculationRevision !== previous.calculationRevision;
+    });
     w.updateProject({
       ...current,
-      dirty: true,
-      revision: `local-${Date.now()}`,
-      tables: current.tables.map((t) => ({
-        ...t,
-        document:
-          documents.find((d) => d.documentId === t.document.documentId) ??
-          t.document,
-      })),
+      dirty: current.dirty || contentChanged,
+      revision: contentChanged ? `local-${Date.now()}` : current.revision,
+      tables,
     });
   };
   const newTable = (p: ProjectSummary, folderId?: string | null) =>

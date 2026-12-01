@@ -30,18 +30,6 @@ export function clampGridSize(value: number, minimum: number, maximum: number): 
   return Math.min(maximum, Math.max(minimum, Math.round(value)));
 }
 
-export function withSizeOverride(
-  overrides: Record<number, number>,
-  index: number,
-  size: number,
-  defaultSize: number,
-): Record<number, number> {
-  const next = { ...overrides };
-  if (size === defaultSize) delete next[index];
-  else next[index] = size;
-  return next;
-}
-
 export function createAxisMetrics(
   count: number,
   defaultSize: number,

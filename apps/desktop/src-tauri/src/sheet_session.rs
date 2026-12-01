@@ -451,6 +451,7 @@ impl DocumentSession {
                         forward: InternalOp::StyleOnly,
                         inverse: InternalOp::StyleOnly,
                         column_state: None,
+                        sizing: None,
                     },
                     0,
                 );
@@ -480,6 +481,7 @@ impl DocumentSession {
                     restore_shape: Some(shape),
                 },
                 column_state: None,
+                sizing: None,
             },
             bytes,
         )
@@ -522,6 +524,7 @@ impl DocumentSession {
                     restore_shape: None,
                 },
                 column_state: None,
+                sizing: None,
             },
             0,
         )
