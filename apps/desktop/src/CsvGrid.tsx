@@ -84,6 +84,8 @@ const MIN_ROWS = 100;
 const MIN_COLUMNS = 26;
 const WINDOW_OVERSCAN = 12;
 const RESIZE_HIT_RADIUS = 5;
+const FILL_SCROLL_EDGE = 32;
+const FILL_DRAG_THRESHOLD = 4;
 const SELECTION_ROW_CHUNK = 400;
 export const GRID_WINDOW_COLUMN_LIMIT = 200;
 
@@ -130,6 +132,19 @@ interface ResizeState extends ResizeTarget {
   startClientPosition: number;
   startSize: number;
   currentSize: number;
+}
+
+interface PointerPosition {
+  clientX: number;
+  clientY: number;
+}
+
+interface FillDrag {
+  pointerId: number;
+  origin: PointerPosition;
+  pointer: PointerPosition;
+  source: CellRange;
+  selection: SelectionRange;
 }
 
 const EMPTY_SIZING: GridSizingState = { columnWidths: {}, rowHeights: {} };
@@ -340,11 +355,17 @@ export default function CsvGrid({
   useSheetZoom(viewportRef, zoom, onZoomChange);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragAnchor = useRef<GridTarget | null>(null);
+  const fillDrag = useRef<FillDrag | null>(null);
+  const fillScrollFrame = useRef<number | null>(null);
+  const [fillPreview, setFillPreview] = useState<CellRange | null>(null);
+  const [fillHover, setFillHover] = useState(false);
   const requestId = useRef(0);
   const viewportFrame = useRef<number | null>(null);
   const selectAllStage = useRef(0);
   const [windowData, setWindowData] = useState<GridWindow | null>(null);
   const [selection, setSelection] = useState<SelectionRange>(()=>expandMergedSelection(initialSelection,summary.merges??[]));
+  const currentSelection = useRef(selection);
+  currentSelection.current = selection;
   const [editing, setEditing] = useState<EditingCell | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
@@ -447,12 +468,38 @@ export default function CsvGrid({
   const merges=useMemo(()=>summary.merges??[],[summary.merges]);
   const totalWidth = ROW_HEADER_WIDTH + columnMetrics.totalSize;
   const totalHeight = COLUMN_HEADER_HEIGHT + rowMetrics.totalSize;
+  const fillHandleSize = Math.max(6, 8 * zoom);
+  const selectedRange = normalizeSelection(selection);
+  const fillHandleVisible =
+    selection.mode === "cells" && !readOnly && !editing && !resizeState &&
+    !merges.some(merge => intersectsRange(selectedRange, merge));
+
+  const cancelFillDrag = useCallback(() => {
+    const drag = fillDrag.current;
+    fillDrag.current = null;
+    if (fillScrollFrame.current !== null) {
+      window.cancelAnimationFrame(fillScrollFrame.current);
+      fillScrollFrame.current = null;
+    }
+    const viewport = viewportRef.current;
+    if (drag && viewport?.hasPointerCapture?.(drag.pointerId)) {
+      viewport.releasePointerCapture(drag.pointerId);
+    }
+    setFillPreview(null);
+    setFillHover(false);
+  }, []);
+
+  useLayoutEffect(cancelFillDrag, [cancelFillDrag, summary.documentId, summary.revision, summary.viewRevision, readOnly]);
+  useEffect(() => () => {
+    if (fillScrollFrame.current !== null) window.cancelAnimationFrame(fillScrollFrame.current);
+  }, []);
 
   const publishSelection = useCallback(
     (next: SelectionRange) => {
       formulaOperation.current++;
       setAutoSum(null);
       const expanded=expandMergedSelection(next,merges);
+      currentSelection.current = expanded;
       setSelection(expanded);
       onSelectionChange(expanded);
     },
@@ -831,6 +878,25 @@ export default function CsvGrid({
       columnMetrics.rangeSize(range.startColumn, range.endColumn + 1) - 2,
       rowMetrics.rangeSize(range.startRow, range.endRow + 1) - 2,
     );
+    if (fillHandleVisible) {
+      context.fillStyle = palette.selectionStroke;
+      context.fillRect(
+        ROW_HEADER_WIDTH + columnMetrics.offsetAt(range.endColumn + 1) - viewport.scrollLeft - fillHandleSize,
+        COLUMN_HEADER_HEIGHT + rowMetrics.offsetAt(range.endRow + 1) - viewport.scrollTop - fillHandleSize,
+        fillHandleSize,
+        fillHandleSize,
+      );
+    }
+    if (fillPreview) {
+      context.lineWidth = 1;
+      context.setLineDash([4, 3]);
+      context.strokeRect(
+        ROW_HEADER_WIDTH + columnMetrics.offsetAt(fillPreview.startColumn) - viewport.scrollLeft + 0.5,
+        COLUMN_HEADER_HEIGHT + rowMetrics.offsetAt(fillPreview.startRow) - viewport.scrollTop + 0.5,
+        columnMetrics.rangeSize(fillPreview.startColumn, fillPreview.endColumn + 1) - 1,
+        rowMetrics.rangeSize(fillPreview.startRow, fillPreview.endRow + 1) - 1,
+      );
+    }
     context.restore();
   }, [
     zoom,
@@ -844,13 +910,16 @@ export default function CsvGrid({
     getCell,
     rowMetrics,
     selection,
+    fillHandleSize,
+    fillHandleVisible,
+    fillPreview,
     summary.headerEnabled,
     summary.headerNames,
     theme,
   ]);
 
-  const viewportCallbacks = useRef({ draw, loadVisibleWindow });
-  viewportCallbacks.current = { draw, loadVisibleWindow };
+  const viewportCallbacks = useRef({ draw, loadVisibleWindow, scrollFillDrag });
+  viewportCallbacks.current = { draw, loadVisibleWindow, scrollFillDrag };
   useLayoutEffect(() => { draw(); }, [draw]);
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -930,6 +999,94 @@ export default function CsvGrid({
       ...mergeAnchor(merges,{row:rowMetrics.indexAt(absoluteY - COLUMN_HEADER_HEIGHT),column:columnMetrics.indexAt(absoluteX - ROW_HEADER_WIDTH)}),
       mode: "cells",
     };
+  };
+
+  const overFillHandle = (pointer: PointerPosition) => {
+    const viewport = viewportRef.current;
+    if (!viewport || !fillHandleVisible) return false;
+    const bounds = viewport.getBoundingClientRect();
+    const x = pointer.clientX - bounds.left;
+    const y = pointer.clientY - bounds.top;
+    if (x < ROW_HEADER_WIDTH || y < COLUMN_HEADER_HEIGHT || x >= viewport.clientWidth || y >= viewport.clientHeight) return false;
+    const right = ROW_HEADER_WIDTH + columnMetrics.offsetAt(selectedRange.endColumn + 1) - viewport.scrollLeft;
+    const bottom = COLUMN_HEADER_HEIGHT + rowMetrics.offsetAt(selectedRange.endRow + 1) - viewport.scrollTop;
+    return x >= right - fillHandleSize && x <= right && y >= bottom - fillHandleSize && y <= bottom;
+  };
+
+  const hasFillMovement = (drag: FillDrag, pointer: PointerPosition) =>
+    Math.hypot(pointer.clientX - drag.origin.clientX, pointer.clientY - drag.origin.clientY) >= FILL_DRAG_THRESHOLD;
+
+  function fillRangeAtPointer(drag: FillDrag, pointer: PointerPosition): CellRange | null {
+    const viewport = viewportRef.current;
+    if (!viewport || !hasFillMovement(drag, pointer)) return null;
+    const bounds = viewport.getBoundingClientRect();
+    const x = Math.max(ROW_HEADER_WIDTH, Math.min(pointer.clientX - bounds.left, viewport.clientWidth - 1)) + viewport.scrollLeft - ROW_HEADER_WIDTH;
+    const y = Math.max(COLUMN_HEADER_HEIGHT, Math.min(pointer.clientY - bounds.top, viewport.clientHeight - 1)) + viewport.scrollTop - COLUMN_HEADER_HEIGHT;
+    const { source } = drag;
+    const row = rowMetrics.indexAt(y);
+    const column = columnMetrics.indexAt(x);
+    const outsideRows = row < source.startRow || row > source.endRow;
+    const outsideColumns = column < source.startColumn || column > source.endColumn;
+    if (!outsideRows && !outsideColumns) return null;
+    const rowDistance = Math.max(rowMetrics.offsetAt(source.startRow) - y, y - rowMetrics.offsetAt(source.endRow + 1), 0);
+    const colDistance = Math.max(columnMetrics.offsetAt(source.startColumn) - x, x - columnMetrics.offsetAt(source.endColumn + 1), 0);
+    if (outsideRows && (!outsideColumns || rowDistance >= colDistance)) {
+      return { ...source, startRow: Math.min(source.startRow, row), endRow: Math.max(source.endRow, row) };
+    }
+    return { ...source, startColumn: Math.min(source.startColumn, column), endColumn: Math.max(source.endColumn, column) };
+  }
+
+  function previewFillDrag(drag: FillDrag) {
+    const range = fillRangeAtPointer(drag, drag.pointer);
+    setFillPreview(previous => (
+      previous && range && enclosesRange(previous, range) && enclosesRange(range, previous) ? previous : range
+    ));
+  }
+
+  function scrollFillDrag() {
+    fillScrollFrame.current = null;
+    const viewport = viewportRef.current;
+    const drag = fillDrag.current;
+    if (!viewport || !drag || !hasFillMovement(drag, drag.pointer)) return;
+    const { pointer, origin, source } = drag;
+    const range = fillRangeAtPointer(drag, pointer);
+    const vertical = range
+      ? range.startRow !== source.startRow || range.endRow !== source.endRow
+      : Math.abs(pointer.clientY - origin.clientY) >= Math.abs(pointer.clientX - origin.clientX);
+    const bounds = viewport.getBoundingClientRect();
+    const offset = vertical ? pointer.clientY - bounds.top : pointer.clientX - bounds.left;
+    const start = vertical ? COLUMN_HEADER_HEIGHT : ROW_HEADER_WIDTH;
+    const end = vertical ? viewport.clientHeight : viewport.clientWidth;
+    const edge = Math.min(FILL_SCROLL_EDGE, (end - start) / 3);
+    const delta = offset < start + edge ? offset - start - edge : Math.max(0, offset - end + edge);
+    if (!delta) return;
+    const previous = vertical ? viewport.scrollTop : viewport.scrollLeft;
+    const next = previous + Math.sign(delta) * Math.min(28, Math.ceil(Math.abs(delta) / 2));
+    if (vertical) viewport.scrollTop = next;
+    else viewport.scrollLeft = next;
+    if ((vertical ? viewport.scrollTop : viewport.scrollLeft) === previous) return;
+    previewFillDrag(drag);
+    fillScrollFrame.current = window.requestAnimationFrame(() => viewportCallbacks.current.scrollFillDrag());
+  }
+
+  const applyFill = (drag: FillDrag, range: CellRange, alternate: boolean) => {
+    const { source } = drag;
+    const { documentId, revision, viewRevision } = summary;
+    const operation = onApplyEdit(
+      { kind: "fillCells", source, range, viewRevision, alternate },
+      { documentId, revision },
+    );
+    trackCellEdit(operation);
+    void operation.then(() => {
+      if (!viewportRef.current || currentSelection.current !== drag.selection) return;
+      publishSelection({
+        anchor: { row: range.startRow, column: range.startColumn },
+        focus: { row: range.endRow, column: range.endColumn },
+        mode: "cells",
+      });
+    }, reason => {
+      if (viewportRef.current) onError(String(reason));
+    });
   };
 
   const publishSizing = (next: GridSizingState) => {
@@ -1083,6 +1240,16 @@ export default function CsvGrid({
     });
   };
 
+  const trackCellEdit = (operation: Promise<void>) => {
+    pendingEdit.current = operation;
+    pendingCellEdits.set(operation, summary.projectId != null ? `project:${summary.projectId}` : `csv:${summary.documentId}`);
+    const settled = () => {
+      if (pendingEdit.current === operation) pendingEdit.current = null;
+      pendingCellEdits.delete(operation);
+    };
+    void operation.then(settled, settled);
+  };
+
   const commitEdit = (): Promise<void> => {
     const target = editingRef.current;
     if (!target) return pendingEdit.current ?? Promise.resolve();
@@ -1100,20 +1267,11 @@ export default function CsvGrid({
     const operation = pendingEdit.current
       ? pendingEdit.current.then(() => onApplyEdit(command))
       : onApplyEdit(command);
-    pendingEdit.current = operation;
-    pendingCellEdits.set(operation, summary.projectId != null ? `project:${summary.projectId}` : `csv:${summary.documentId}`);
-    void operation.then(
-      () => {
-        if (pendingEdit.current === operation) pendingEdit.current = null;
-        pendingCellEdits.delete(operation);
-        if (document.activeElement === focusedAtCommit || document.activeElement === document.body)
-          viewportRef.current?.focus({ preventScroll: true });
-      },
-      () => {
-        if (pendingEdit.current === operation) pendingEdit.current = null;
-        pendingCellEdits.delete(operation);
-      },
-    );
+    trackCellEdit(operation);
+    void operation.then(() => {
+      if (document.activeElement === focusedAtCommit || document.activeElement === document.body)
+        viewportRef.current?.focus({ preventScroll: true });
+    }, () => {});
     return operation;
   };
   useEffect(() => {
@@ -1495,6 +1653,12 @@ export default function CsvGrid({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (editing || event.target !== event.currentTarget) return;
+    if (fillDrag.current) {
+      if (event.key === "Escape") cancelFillDrag();
+      // Preserve native modifier state so Alt can be used when releasing the handle.
+      if (event.key !== "Alt") event.preventDefault();
+      return;
+    }
     const modifier = event.metaKey || event.ctrlKey;
     if (modifier && event.key.toLowerCase() === "c") {
       event.preventDefault();
@@ -1775,8 +1939,10 @@ export default function CsvGrid({
         ref={viewportRef}
         className="grid-viewport"
         aria-readonly={readOnly}
+        title={fillHover ? "Arrastra para rellenar. Mantén Alt (⌥) para cambiar entre copiar y continuar la serie." : undefined}
         tabIndex={0}
         onScroll={() => {
+          if (fillDrag.current && fillScrollFrame.current === null) previewFillDrag(fillDrag.current);
           draw();
           void loadVisibleWindow();
           setContextMenu(null);
@@ -1799,7 +1965,7 @@ export default function CsvGrid({
               ? "col-resize"
               : resizeState?.axis === "row" || resizeHover === "row"
                 ? "row-resize"
-                : undefined,
+                : fillHover ? "crosshair" : undefined,
         }}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
@@ -1810,6 +1976,21 @@ export default function CsvGrid({
             event.clientY - bounds.top >= event.currentTarget.clientHeight
           ) return; // Leave native scrollbar interaction to the browser.
           setContextMenu(null);
+          if (fillDrag.current) return;
+          if (overFillHandle(event)) {
+            event.preventDefault();
+            if (pendingEdit.current) return;
+            const origin = { clientX: event.clientX, clientY: event.clientY };
+            fillDrag.current = {
+              pointerId: event.pointerId, origin, pointer: origin, source: selectedRange, selection,
+            };
+            dragAnchor.current = null;
+            setResizeHover(null);
+            setFillHover(true);
+            event.currentTarget.focus({ preventScroll: true });
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            return;
+          }
           if (isSheet && editing && draft.startsWith("=")) {
             const target = targetFromPointer(event);
             if (target?.mode === "cells") {
@@ -1876,6 +2057,16 @@ export default function CsvGrid({
           publishSelection(rangeForTarget(target, event.shiftKey));
         }}
         onPointerMove={(event) => {
+          const drag = fillDrag.current;
+          if (drag) {
+            if (drag.pointerId !== event.pointerId) return;
+            drag.pointer = { clientX: event.clientX, clientY: event.clientY };
+            previewFillDrag(drag);
+            if (fillScrollFrame.current === null && hasFillMovement(drag, event)) {
+              fillScrollFrame.current = window.requestAnimationFrame(() => viewportCallbacks.current.scrollFillDrag());
+            }
+            return;
+          }
           if (referenceDrag.current && event.buttons === 1) {
             const target = targetFromPointer(event);
             if (target) insertReference(target);
@@ -1901,6 +2092,7 @@ export default function CsvGrid({
           }
           if (event.buttons !== 1) {
             setResizeHover(resizeTargetFromPointer(event)?.axis ?? null);
+            setFillHover(overFillHandle(event));
             return;
           }
           if (!dragAnchor.current || event.buttons !== 1) return;
@@ -1912,6 +2104,14 @@ export default function CsvGrid({
           );
         }}
         onPointerUp={(event) => {
+          const drag = fillDrag.current;
+          if (drag) {
+            if (drag.pointerId !== event.pointerId) return;
+            const range = fillRangeAtPointer(drag, event);
+            cancelFillDrag();
+            if (range && !readOnly && !pendingEdit.current) applyFill(drag, range, event.altKey);
+            return;
+          }
           if (referenceDrag.current) {
             referenceDrag.current = null;
             if (event.currentTarget.hasPointerCapture?.(event.pointerId))
@@ -1952,16 +2152,22 @@ export default function CsvGrid({
           setResizeState(null);
           setResizeHover(resizeTargetFromPointer(event)?.axis ?? null);
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(event) => {
+          if (fillDrag.current && fillDrag.current.pointerId === event.pointerId) cancelFillDrag();
           dragAnchor.current = null;
           setResizeState(null);
           setResizeHover(null);
         }}
+        onLostPointerCapture={(event) => {
+          if (fillDrag.current && fillDrag.current.pointerId === event.pointerId) cancelFillDrag();
+        }}
         onPointerLeave={() => {
           if (!resizeState) setResizeHover(null);
+          if (!fillDrag.current) setFillHover(false);
         }}
         onDoubleClick={(event) => {
           if ((event.target as HTMLElement).closest("input, button, [role='menu']")) return;
+          if (overFillHandle(event)) return;
           const resizeTarget = resizeTargetFromPointer(event);
           if (resizeTarget) {
             event.preventDefault();

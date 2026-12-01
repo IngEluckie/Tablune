@@ -1,3 +1,5 @@
+#[path = "autofill.rs"]
+mod autofill;
 #[path = "calculation.rs"]
 pub mod calculation;
 #[path = "markdown.rs"]
@@ -8,11 +10,11 @@ pub mod merges;
 pub mod projects;
 #[path = "sheet_session.rs"]
 pub mod sheets;
-#[path = "cell_styles.rs"]
-pub mod styles;
 #[cfg(test)]
 #[path = "stable_view_tests.rs"]
 mod stable_view_tests;
+#[path = "cell_styles.rs"]
+pub mod styles;
 use crate::formulas::{self, DependencyGraph, SheetData};
 use std::{
     borrow::Cow,
@@ -252,6 +254,12 @@ pub enum EditCommand {
     },
     SetCells {
         cells: Vec<CellInput>,
+    },
+    FillCells {
+        source: CellRange,
+        range: CellRange,
+        view_revision: u64,
+        alternate: bool,
     },
     InsertRows {
         index: usize,
@@ -895,10 +903,9 @@ impl DocumentSession {
     fn source_row_for_view(&self, view_row: usize) -> usize {
         self.visible_rows.get(view_row).copied().unwrap_or_else(|| {
             // Blank rows append after all physical rows, never into rows hidden by a filter.
-            let first_new = self
-                .document
-                .row_count()
-                .max(usize::from(self.project_id.is_none() && self.header_enabled));
+            let first_new = self.document.row_count().max(usize::from(
+                self.project_id.is_none() && self.header_enabled,
+            ));
             first_new.saturating_add(view_row.saturating_sub(self.visible_rows.len()))
         })
     }
@@ -1324,6 +1331,49 @@ impl DocumentSession {
         Ok(())
     }
 
+    fn edit_cells(&mut self, cells: Vec<CellInput>) -> Result<(), String> {
+        let original_shape = self.document.rows().iter().map(Vec::len).collect();
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let mut bytes = 0;
+        for cell in cells {
+            if self.covered(cell.row, cell.column) && !cell.value.is_empty() {
+                return Err(
+                    "Edita el contenido desde la esquina superior izquierda de la combinación"
+                        .into(),
+                );
+            }
+            let old = self.raw_cell(cell.row, cell.column);
+            if old != cell.value {
+                bytes += old.len() + cell.value.len() + 32;
+                before.push(CellInput {
+                    row: cell.row,
+                    column: cell.column,
+                    value: old.into(),
+                });
+                after.push(cell);
+            }
+        }
+        if !after.is_empty() {
+            self.commit(
+                EditRecord {
+                    sheet: None,
+                    forward: InternalOp::SetCells {
+                        cells: after,
+                        restore_shape: None,
+                    },
+                    inverse: InternalOp::SetCells {
+                        cells: before,
+                        restore_shape: Some(original_shape),
+                    },
+                    column_state: None,
+                },
+                bytes,
+            )?;
+        }
+        Ok(())
+    }
+
     fn apply_edit(&mut self, command: EditCommand, expected_revision: u64) -> Result<(), String> {
         if expected_revision != self.revision {
             return Err(format!(
@@ -1399,48 +1449,14 @@ impl DocumentSession {
             EditCommand::SetCellTypes { cells, cell_type } => {
                 self.edit_cell_types(cells, cell_type)?;
             }
-            EditCommand::SetCells { cells } => {
-                let original_shape = self
-                    .document
-                    .rows()
-                    .iter()
-                    .map(Vec::len)
-                    .collect::<Vec<_>>();
-                let mut before = Vec::new();
-                let mut after = Vec::new();
-                let mut bytes = 0;
-                for cell in cells {
-                    if self.covered(cell.row, cell.column) && !cell.value.is_empty() {
-                        return Err("Edita el contenido desde la esquina superior izquierda de la combinación".into());
-                    }
-                    let old = self.raw_cell(cell.row, cell.column).to_string();
-                    if old != cell.value {
-                        bytes += old.len() + cell.value.len() + 32;
-                        before.push(CellInput {
-                            row: cell.row,
-                            column: cell.column,
-                            value: old,
-                        });
-                        after.push(cell);
-                    }
-                }
-                if !after.is_empty() {
-                    self.commit(
-                        EditRecord {
-                            sheet: None,
-                            forward: InternalOp::SetCells {
-                                cells: after,
-                                restore_shape: None,
-                            },
-                            inverse: InternalOp::SetCells {
-                                cells: before,
-                                restore_shape: Some(original_shape),
-                            },
-                            column_state: None,
-                        },
-                        bytes,
-                    )?;
-                }
+            EditCommand::SetCells { cells } => self.edit_cells(cells)?,
+            EditCommand::FillCells {
+                source,
+                range,
+                view_revision,
+                alternate,
+            } => {
+                self.fill_cells(source, range, view_revision, alternate)?;
             }
             EditCommand::InsertRows { index, count } => {
                 let count = count.clamp(1, 10_000);
@@ -2360,7 +2376,10 @@ pub fn session_close(
     discard_unsaved: bool,
 ) -> Result<WorkspaceSummary, String> {
     let _operation = SessionFileOperation::acquire(document_id)?;
-    if app.state::<crate::python_macros::jobs::PythonJobs>().has_active(None, Some(document_id))? {
+    if app
+        .state::<crate::python_macros::jobs::PythonJobs>()
+        .has_active(None, Some(document_id))?
+    {
         return Err("Cancel this table’s jobs in Python jobs before closing".into());
     }
     let handle = document_handle(&state, document_id)?;

@@ -60,6 +60,7 @@ describe("CsvGrid theming", () => {
     lineTo: vi.fn(),
     stroke: vi.fn(),
     strokeRect: vi.fn(),
+    setLineDash: vi.fn(),
     set fillStyle(value: string) { fillStyles.push(value); },
     get fillStyle() { return fillStyles.at(-1) ?? ""; },
     set strokeStyle(value: string) { strokeStyles.push(value); },
@@ -118,6 +119,52 @@ describe("CsvGrid theming", () => {
     expect(clearRect).toHaveBeenCalled();
     expect(fillStyles).toContain("#171c23");
     expect(strokeStyles).toContain("#45c982");
+  });
+
+  it("previews a fill from the selection corner and submits one edit on release", async () => {
+    const onApplyEdit = vi.fn().mockResolvedValue(undefined);
+    const onSelectionChange = vi.fn();
+    const { container } = render(<CsvGrid
+      summary={summary}
+      theme="light"
+      onApplyEdit={onApplyEdit}
+      onSelectionChange={onSelectionChange}
+      onError={vi.fn()}
+      onHeaderSort={vi.fn()}
+    />);
+    const viewport = container.querySelector(".grid-viewport")!;
+    const corner = { clientX: 209, clientY: 57 };
+    expect(context.fillRect).toHaveBeenCalledWith(204, 52, 8, 8);
+    fireEvent.pointerDown(viewport, { ...corner, button: 0 });
+    fireEvent.pointerMove(viewport, { clientX: 205, clientY: 128, buttons: 1 });
+    expect(context.setLineDash).toHaveBeenCalledWith([4, 3]);
+    expect(onApplyEdit).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(viewport, { clientX: 205, clientY: 128, altKey: true });
+    expect(onApplyEdit).toHaveBeenCalledExactlyOnceWith({
+      kind: "fillCells", source: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 },
+      range: { startRow: 0, endRow: 3, startColumn: 0, endColumn: 0 },
+      alternate: true, viewRevision: 0,
+    }, { documentId: 1, revision: 0 });
+    await waitFor(() => expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+      anchor: { row: 0, column: 0 }, focus: { row: 3, column: 0 }, mode: "cells",
+    }));
+  });
+
+  it("cancels a fill on Escape and ignores the subsequent release", () => {
+    const onApplyEdit = vi.fn().mockResolvedValue(undefined);
+    const onSelectionChange = vi.fn();
+    const { container } = render(<CsvGrid
+      summary={summary} theme="light" onApplyEdit={onApplyEdit} onSelectionChange={onSelectionChange}
+      onError={vi.fn()} onHeaderSort={vi.fn()}
+    />);
+    const viewport = container.querySelector(".grid-viewport")!;
+    fireEvent.pointerDown(viewport, { clientX: 209, clientY: 57, button: 0 });
+    fireEvent.pointerMove(viewport, { clientX: 420, clientY: 57, buttons: 1 });
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    fireEvent.pointerUp(viewport, { clientX: 420, clientY: 57 });
+    expect(onApplyEdit).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
   });
 
   it("ignores a grid response belonging to another document", async () => {

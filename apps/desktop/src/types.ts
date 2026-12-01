@@ -101,6 +101,7 @@ export type EditCommand =
   | { kind: "setSheetCells"; cells: SheetCellInput[] }
   | { kind: "setCellTypes"; cells: CellCoordinate[]; cellType: CellType }
   | { kind: "setCells"; cells: CellInput[] }
+  | { kind: "fillCells"; source: CellRange; range: CellRange; viewRevision: number; alternate: boolean }
   | { kind: "insertRows"; index: number; count: number }
   | { kind: "deleteRows"; index: number; count: number }
   | { kind: "insertColumns"; index: number; count: number }
